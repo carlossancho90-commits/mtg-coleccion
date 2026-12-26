@@ -18,22 +18,25 @@
 <section id="scan">
   <div id="camera">
     <video playsinline muted></video>
-    <div id="frame"><div class="zone title">nombre</div><div class="zone code">código</div></div>
+    <div id="frame"></div>
+    <svg id="outline"><polygon points=""/></svg>
   </div>
   <p id="status" role="status">Pulsa «Iniciar cámara».</p>
+  <div class="row"><button id="skip" hidden>Omitir esta carta</button></div>
+  <input id="narrow" placeholder="Filtrar: edición, año o idioma (p. ej. «mirage es»)" hidden>
+  <ul id="results"></ul>
   <div class="row">
     <button id="start" class="primary">Iniciar cámara</button>
-    <button id="byName" disabled>Leer nombre</button>
+    <button id="byName" disabled>Leer por nombre</button>
     <button id="torch" hidden>Luz</button>
     <label><input type="checkbox" id="foil"> Foil</label>
+    <label><input type="checkbox" id="sound" checked> Sonido</label>
   </div>
   <div id="last"></div>
   <form id="manual" class="row">
     <input id="query" placeholder="Nombre, o edición y número (m21 123)" autocomplete="off">
     <button>Buscar</button>
   </form>
-  <input id="narrow" placeholder="Filtrar resultados: edición o idioma (p. ej. «mirage es»)" hidden>
-  <ul id="results"></ul>
 </section>
 
 <section id="list" hidden>
@@ -58,6 +61,7 @@
 
 <script src="vendor/tesseract.min.js"></script>
 <script src="parse.js"></script>
+<script src="detect.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

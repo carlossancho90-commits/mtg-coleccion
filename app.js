@@ -1,5 +1,6 @@
 (() => {
   const { normalize, parseCollector, similarity, csvCell } = Parse;
+  const { findCard, zone, unitTo } = Detect;
   const $ = s => document.querySelector(s);
   const API = 'https://api.scryfall.com';
   const KEY = 'mtg-coleccion-v1';
@@ -22,12 +23,15 @@
 
   // --- Scryfall (con pausa entre peticiones, como piden sus normas) ---
   let queue = Promise.resolve();
+  const seen = new Map(); // respuestas ya recibidas: repetir una lectura no repite la consulta
   function get(path) {
+    if (seen.has(path)) return Promise.resolve(seen.get(path));
     const run = queue.then(async () => {
       const r = await fetch(API + path, { headers: { Accept: 'application/json' } });
-      if (r.status === 404) return null;
+      const remember = v => { if (seen.size > 300) seen.clear(); seen.set(path, v); return v; };
+      if (r.status === 404) return remember(null);
       if (!r.ok) throw new Error('Scryfall respondió ' + r.status);
-      return r.json();
+      return remember(await r.json());
     });
     queue = run.catch(() => {}).then(() => new Promise(res => setTimeout(res, 100)));
     return run;
@@ -43,18 +47,19 @@
     return (lang && await get(`${base}/${lang}`)) || get(base);
   }
 
+  async function find(expr) {
+    let res = await get('/cards/search?unique=prints&include_multilingual=true&order=released&q=' + encodeURIComponent(expr));
+    const all = [...(res?.data || [])];
+    for (let i = 1; i < 6 && res?.has_more; i++) {
+      res = await get(res.next_page.slice(API.length));
+      all.push(...(res?.data || []));
+    }
+    return all;
+  }
+
   async function search(text) {
     const q = normalize(text).length ? text.replace(/["\\]/g, ' ').trim() : '';
     if (!q) return [];
-    const find = async expr => {
-      let res = await get('/cards/search?unique=prints&include_multilingual=true&order=released&q=' + encodeURIComponent(expr));
-      const all = res?.data || [];
-      for (let i = 1; i < 6 && res?.has_more; i++) {
-        res = await get(res.next_page.slice(API.length));
-        all.push(...(res?.data || []));
-      }
-      return all;
-    };
     let found = await find(`"${q}" game:paper`);
     if (!found.length) {
       // El OCR suele fallar en alguna palabra o tilde: se prueba con las más largas
@@ -88,7 +93,7 @@
     const rec = toRecord(card, $('#foil').checked);
     let entry = cards.find(c => same(c, rec));
     if (entry) entry.qty++; else cards.push(entry = rec);
-    save(); showLast(entry);
+    save(); showLast(entry, picture(card));
     navigator.vibrate?.(80);
   }
 
@@ -98,46 +103,66 @@
     save();
   }
 
-  function showLast(entry) {
+  function showLast(entry, src) {
     const box = $('#last');
     box.replaceChildren();
     if (!entry || entry.qty <= 0) return;
+    const img = el('img'); img.alt = ''; if (src) img.src = src; else img.hidden = true;
     const info = el('div', `✓ ${entry.name}${entry.foil ? ' ★' : ''} `);
     info.append(el('small', `${entry.set} ${entry.number} · ${entry.lang} · tienes ${entry.qty}`));
     const controls = el('div');
     controls.append(
-      button('−1', () => { change(entry, -1); showLast(entry); }),
-      button('+1', () => { change(entry, 1); showLast(entry); }));
-    box.append(info, controls);
+      button('−1', () => { change(entry, -1); showLast(entry, src); }),
+      button('+1', () => { change(entry, 1); showLast(entry, src); }));
+    box.append(img, info, controls);
   }
 
-  let results = [];
-  function showResults(list) {
-    results = list;
+  let results = [], asking = false, lastSet = '';
+  const picture = c => (c.image_uris || c.card_faces?.[0]?.image_uris)?.small || '';
+
+  // `pending`: viene del escáner, que espera hasta que se elija u omita
+  function showResults(list, pending = false) {
+    results = list; asking = pending && list.length > 0;
     $('#narrow').value = '';
     $('#narrow').hidden = list.length < 8;
+    $('#skip').hidden = !asking;
     drawResults();
+    if (list.length) $('#status').scrollIntoView({ block: 'start', behavior: 'smooth' });
+    else window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   function drawResults() {
     const words = normalize($('#narrow').value).split(' ');
     const shown = results.filter(c => {
-      const text = normalize(`${c.set} ${c.set_name} ${c.collector_number} ${c.lang} ${c.printed_name || c.name}`);
+      const text = normalize(`${c.set} ${c.set_name} ${c.collector_number} ${c.lang} ${c.released_at || ''} ${c.printed_name || c.name}`);
       return words.every(w => text.includes(w));
-    }).slice(0, 40);
+    }).slice(0, 60);
     $('#results').replaceChildren(...shown.map(c => {
-      const li = el('li');
-      const info = el('div', (c.printed_name || c.name) + ' ');
-      info.append(el('small', `${c.set_name} (${c.set.toUpperCase()} ${c.collector_number}) · ${c.lang}`));
-      li.append(info, button('Añadir', () => { add(c); showResults([]); }));
+      const li = el('li'), b = button('', () => {
+        lastSet = c.set; showResults([]); add(c);
+        if (scanning) status('✓ Añadida. Pon la siguiente carta.');
+      });
+      const img = el('img'); img.loading = 'lazy'; img.alt = ''; img.crossOrigin = 'anonymous'; img.src = picture(c);
+      const info = el('span', (c.printed_name || c.name) + ' ');
+      info.append(el('small', `${c.set_name} (${c.set.toUpperCase()} ${c.collector_number}) · ${c.lang}${c.released_at ? ' · ' + c.released_at.slice(0, 4) : ''}`));
+      b.append(img, info); li.append(b);
       return li;
     }));
   }
 
+  $('#skip').onclick = () => { showResults([]); status('Omitida. Pon la siguiente carta.'); };
   $('#narrow').oninput = drawResults;
 
   // --- Cámara y OCR ---
   const video = $('video');
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const ZONES = {
+    code: { x: .03, y: .915, w: .5, h: .07 },
+    title: { x: .055, y: .038, w: .7, h: .068 },
+    titleNew: { x: .06, y: .048, w: .7, h: .057 }, // marco moderno
+    titleOld: { x: .055, y: .045, w: .7, h: .048 }, // marco antiguo (hasta 2003)
+    footer: { x: .05, y: .9, w: .9, h: .08 }
+  };
 
   async function getWorker() {
     if (!worker) {
@@ -147,106 +172,236 @@
     return worker;
   }
 
-  // Posición del marco dentro del vídeo real (el vídeo se muestra recortado)
-  function frameRect() {
-    const v = video.getBoundingClientRect(), f = $('#frame').getBoundingClientRect();
-    const k = Math.max(v.width / video.videoWidth, v.height / video.videoHeight);
-    const offX = (video.videoWidth * k - v.width) / 2, offY = (video.videoHeight * k - v.height) / 2;
-    return { x: (f.left - v.left + offX) / k, y: (f.top - v.top + offY) / k, w: f.width / k, h: f.height / k };
-  }
-
-  // Recorta una zona de la carta, la amplía y la deja en blanco y negro con texto oscuro
-  function crop(x, y, w, h, width) {
-    const r = frameRect(), c = document.createElement('canvas');
-    c.width = width; c.height = Math.round(width * (h * r.h) / (w * r.w));
-    const g = c.getContext('2d', { willReadFrequently: true });
-    g.drawImage(video, r.x + x * r.w, r.y + y * r.h, w * r.w, h * r.h, 0, 0, c.width, c.height);
-    const img = g.getImageData(0, 0, c.width, c.height), d = img.data;
-    const hist = new Array(256).fill(0);
-    for (let i = 0; i < d.length; i += 4) hist[d[i] = Math.round(.3 * d[i] + .6 * d[i + 1] + .1 * d[i + 2])]++;
-    // Umbral de Otsu
-    const total = d.length / 4;
-    let sum = 0; for (let t = 0; t < 256; t++) sum += t * hist[t];
-    let n = 0, s = 0, best = 0, th = 128;
-    for (let t = 0; t < 256; t++) {
-      n += hist[t]; s += t * hist[t];
-      if (!n || n === total) continue;
-      const between = n * (total - n) * (s / n - (sum - s) / (total - n)) ** 2;
-      if (between > best) { best = between; th = t; }
-    }
-    let dark = 0; for (let i = 0; i < d.length; i += 4) if (d[i] <= th) dark++;
-    const invert = dark > total / 2;
-    for (let i = 0; i < d.length; i += 4) d[i] = d[i + 1] = d[i + 2] = (d[i] > th) !== invert ? 255 : 0;
-    g.putImageData(img, 0, 0);
+  function toCanvas(z) {
+    const c = document.createElement('canvas');
+    c.width = z.width; c.height = z.height;
+    c.getContext('2d').putImageData(new ImageData(z.data, z.width, z.height), 0, 0);
     return c;
   }
 
-  const readCode = async () => (await (await getWorker()).recognize(crop(.03, .905, .5, .085, 800))).data.text;
-  const readTitle = async () => (await (await getWorker()).recognize(crop(.05, .04, .75, .075, 900))).data.text.trim();
+  const TITLES = [['titleNew', 'bw'], ['title', 'bw'], ['titleOld', 'light'], ['titleNew', 'gray'], ['titleOld', 'dark'], ['title', 'gray']];
 
-  // Segunda comprobación: un dígito mal leído daría otra carta. En alfabetos no latinos no se puede leer.
-  async function nameMatches(card) {
-    if (['ja', 'ko', 'ru', 'zhs', 'zht'].includes(card.lang)) return true;
-    const title = await readTitle(), face = card.card_faces?.[0] || {};
-    return [card.printed_name, face.printed_name, face.name, card.name].some(n => n && similarity(title, n) >= .4);
+  async function read(shot, quad, name, mode) {
+    const w = await getWorker();
+    await w.setParameters({ tessedit_pageseg_mode: name.startsWith('title') ? '7' : '6' });
+    const width = { code: 800, footer: 1400 }[name] || 900;
+    return (await w.recognize(toCanvas(zone(shot, quad, ZONES[name], width, mode)))).data.text.trim();
   }
 
-  // Miniatura del marco, para saber si se ha cambiado de carta
+  // Foto de la parte visible del vídeo, con la guía en sus mismos píxeles
+  const full = document.createElement('canvas'), small = document.createElement('canvas');
+  function capture() {
+    const v = video.getBoundingClientRect(), f = $('#frame').getBoundingClientRect();
+    const k = Math.max(v.width / video.videoWidth, v.height / video.videoHeight);
+    const sw = v.width / k, sh = v.height / k, sx = (video.videoWidth - sw) / 2, sy = (video.videoHeight - sh) / 2;
+    const scale = Math.min(1, 1500 / sw);
+    full.width = Math.round(sw * scale); full.height = Math.round(sh * scale);
+    small.width = 360; small.height = Math.round(360 * sh / sw);
+    const grab = c => {
+      const g = c.getContext('2d', { willReadFrequently: true });
+      g.drawImage(video, sx, sy, sw, sh, 0, 0, c.width, c.height);
+      return g.getImageData(0, 0, c.width, c.height);
+    };
+    const shot = grab(full), mini = grab(small);
+    const rect = W => { const r = W / v.width; return { x: (f.left - v.left) * r, y: (f.top - v.top) * r, w: f.width * r, h: f.height * r }; };
+    const quads = findCard(mini, rect(small.width)).map(q => q.map(([x, y]) => [(x + .5) * full.width / small.width, (y + .5) * full.height / small.height]));
+    const g = rect(full.width);
+    return { shot, quads, guide: [[g.x, g.y], [g.x + g.w, g.y], [g.x + g.w, g.y + g.h], [g.x, g.y + g.h]] };
+  }
+
+  function outline(quad, ok) {
+    const svg = $('#outline');
+    svg.setAttribute('viewBox', `0 0 ${full.width} ${full.height}`);
+    svg.classList.toggle('ok', !!ok);
+    svg.firstElementChild.setAttribute('points', quad ? quad.map(p => p.join(',')).join(' ') : '');
+  }
+
+  // Miniatura, para saber si se ha cambiado de carta
   const thumb = document.createElement('canvas');
   thumb.width = 16; thumb.height = 22;
   function snapshot() {
-    const r = frameRect(), g = thumb.getContext('2d', { willReadFrequently: true });
-    g.drawImage(video, r.x, r.y, r.w, r.h, 0, 0, 16, 22);
+    const g = thumb.getContext('2d', { willReadFrequently: true });
+    const h = video.videoHeight * .8, w = Math.min(video.videoWidth, h * 16 / 22);
+    g.drawImage(video, (video.videoWidth - w) / 2, video.videoHeight * .1, w, h, 0, 0, 16, 22);
     const d = g.getImageData(0, 0, 16, 22).data;
     return Array.from({ length: 352 }, (_, i) => d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2]);
   }
   const difference = (a, b) => a.reduce((n, v, i) => n + Math.abs(v - b[i]), 0) / (a.length * 3);
 
-  let added = null; // imagen de la última carta añadida; hasta que cambie no se cuenta otra
+  let audio = null;
+  function beep(freq) {
+    if (!audio || !$('#sound').checked) return;
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = freq; g.gain.setValueAtTime(.2, audio.currentTime);
+    g.gain.exponentialRampToValueAtTime(.001, audio.currentTime + .15);
+    o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + .15);
+  }
+
+  // Un dígito mal leído daría otra carta: el nombre tiene que coincidir. En alfabetos no latinos no se puede leer.
+  const printed = c => [c.printed_name || c.card_faces?.[0]?.printed_name || c.card_faces?.[0]?.name || c.name, c.printed_name || c.name];
+  const nameScore = (title, c) => Math.max(...printed(c).map(n => similarity(title, n)));
+  const unreadable = c => ['ja', 'ko', 'ru', 'zhs', 'zht'].includes(c.lang);
+
+  // Impresiones que llevan ese nombre impreso (el idioma sale del propio nombre)
+  async function printsOf(title) {
+    const best = every => {
+      // Sin nombre impreso en Scryfall no se sabe qué pone la carta: solo vale para las inglesas
+      const list = every.filter(c => c.lang === 'en' || c.printed_name || c.card_faces?.[0]?.printed_name);
+      // «50★» es la versión foil de la 50
+      const star = c => c.collector_number.includes('★');
+      const plain = $('#foil').checked ? list : list.filter(c => !star(c));
+      const scored = (plain.length ? plain : list).map(c => ({ c, s: nameScore(title, c) }));
+      const top = Math.max(0, ...scored.map(x => x.s));
+      return top < .7 ? [] : scored.filter(x => x.s >= top - .001).map(x => x.c);
+    };
+    const all = expr => find(`${expr} game:paper`);
+    let list = best(await all(`"${title}"`));
+    if (!list.length) {
+      const near = await get('/cards/named?fuzzy=' + encodeURIComponent(title));
+      if (near && similarity(title, near.name) >= .7) list = best(await all(`!"${near.name}"`));
+    }
+    for (const w of title.split(/\s+/).filter(w => w.length > 4).sort((a, b) => b.length - a.length).slice(0, 2)) {
+      if (list.length) break;
+      list = best(await all(w));
+    }
+    return list;
+  }
+
+  // Ordena por parecido con la foto: distingue ilustración, marco y borde de cada edición
+  async function byLooks(list, shot, quad, year) {
+    const W = 32, H = 44, norm = v => {
+      const m = v.reduce((a, b) => a + b, 0) / v.length, d = v.map(x => x - m), n = Math.hypot(...d) || 1;
+      return d.map(x => x / n);
+    };
+    const pixels = src => {
+      const c = document.createElement('canvas'); c.width = W; c.height = H;
+      const g = c.getContext('2d', { willReadFrequently: true });
+      g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, W, H);
+      const d = g.getImageData(0, 0, W, H).data;
+      return norm(Array.from({ length: W * H }, (_, i) => d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2]));
+    };
+    const map = unitTo(quad), mine = [];
+    for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+      let sum = 0; // media de 9 puntos por celda
+      for (const a of [.2, .5, .8]) for (const b of [.2, .5, .8]) {
+        const [x, y] = map((i + a) / W, (j + b) / H);
+        const k = (Math.min(shot.height - 1, Math.max(0, Math.round(y))) * shot.width + Math.min(shot.width - 1, Math.max(0, Math.round(x)))) * 4;
+        sum += shot.data[k] + shot.data[k + 1] + shot.data[k + 2];
+      }
+      mine.push(sum);
+    }
+    const me = norm(mine), looks = new Map();
+    await Promise.race([wait(3000), Promise.all(list.slice(0, 60).map(async c => {
+      try {
+        const img = new Image(); img.crossOrigin = 'anonymous'; img.src = picture(c); await img.decode();
+        const p = pixels(img); looks.set(c, p.reduce((n, v, i) => n + v * me[i], 0));
+      } catch { /* sin imagen: queda al final */ }
+    }))]);
+    // El año del copyright al pie coincide con el de la edición, o casi
+    const near = c => { const d = year ? Math.abs(+(c.released_at || '').slice(0, 4) - year) : 9; return d === 0 ? .5 : d === 1 ? .25 : 0; };
+    const score = c => (looks.get(c) ?? 0) + near(c) + (c.set === lastSet ? .03 : 0);
+    return [...list].sort((a, b) => score(b) - score(a));
+  }
+
+  let attempt = 0, mismatch = null, force = false;
+  let added = null; // imagen de la última carta resuelta; hasta que cambie no se cuenta otra
+
+  function done(card, before, quad) {
+    add(card); beep(880); outline(quad, true);
+    added = before; attempt = 0; mismatch = null;
+    status('✓ Añadida. Pon la siguiente carta.');
+  }
+
+  function ask(list, before, text) {
+    beep(440); added = before; attempt = 0; mismatch = null;
+    showResults(list, true); status(text);
+  }
+
+  // Identifica por el nombre y, si puede, la edición por el pie de la carta. Devuelve si quedó resuelta.
+  let variant = 0;
+  async function byTitle(shot, quad, before) {
+    const title = (await read(shot, quad, ...TITLES[variant++ % TITLES.length]))
+      .replace(/[^\p{L}\p{N}',\- ]+/gu, ' ').trim().replace(/^(\S{1}\s+)+/, '').replace(/(\s+\S{1,2})+$/, '').trim();
+    if (normalize(title).replace(/ /g, '').length < 4) return false;
+    status('Leyendo: ' + title);
+    const list = await printsOf(title);
+    if (!list.length) return false;
+    force = false;
+    if (list.length === 1) { done(list[0], before, quad); return true; }
+    // Desde 1998 muchas cartas llevan «número/total» al pie: basta para saber la edición
+    let text = '', exact = [];
+    for (const mode of ['dark', 'gray', 'bw', 'light']) {
+      text += await read(shot, quad, 'footer', mode) + '\n';
+      exact = list.filter(c => new RegExp(`(^|\\D)0*${c.collector_number.replace(/\W/g, '')}\\s*[/71]\\s*\\d{3}(\\D|$)`, 'm').test(text));
+      if (exact.length === 1) { done(exact[0], before, quad); return true; }
+    }
+    const year = Math.max(0, ...[...text.matchAll(/(?:19|20)\d\d/g)].map(m => +m[0]).filter(y => y >= 1993 && y <= new Date().getFullYear()));
+    ask(await byLooks(exact.length ? exact : list, shot, quad, year), before, `«${printed(list[0])[1]}»: toca tu edición.`);
+    return true;
+  }
+
+  async function scanOnce() {
+    const before = snapshot();
+    if (added) { if (difference(added, before) > 18) { added = null; outline(null); } else if (!force) return; }
+    const { shot, quads, guide } = capture();
+    // Cada intento prueba otra opción de recorte y de contraste
+    const options = [...quads, guide], quad = options[attempt % 2 ? (attempt >> 1) % options.length : 0], mode = attempt % 2 ? 'gray' : 'bw';
+    outline(quads[0]);
+    const hit = parseCollector(await read(shot, quad, 'code', mode), await loadSets());
+    const card = hit && await byCode(hit.set, hit.number, hit.lang);
+    if (card) {
+      if (unreadable(card)) return done(card, before, quad);
+      for (const m of ['gray', 'bw', 'light']) if (nameScore(await read(shot, quad, m === 'light' ? 'titleOld' : 'title', m), card) >= .4) return done(card, before, quad);
+      mismatch = card;
+    }
+    attempt++;
+    if ((attempt > 2 && quads.length) || force) {
+      for (let i = 0; i < 2; i++) if (await byTitle(shot, quad, before)) return;
+    }
+    if (mismatch && attempt > 7) return ask([mismatch], before, 'No estoy seguro de esta. ¿Es la correcta?');
+    status(!quads.length ? 'Acerca una carta al marco.' : attempt > 8 ? 'No consigo leerla. Evita reflejos o acércala un poco.' : 'Leyendo la carta…');
+  }
+
   async function tick() {
     if (!scanning) return;
-    if (!busy && !$('#scan').hidden && video.videoWidth && !document.hidden) {
+    // Con una elección pendiente se espera, para no perder ninguna carta
+    if (!busy && !asking && !$('#scan').hidden && video.videoWidth && !document.hidden) {
       busy = true;
-      try {
-        if (added && difference(added, snapshot()) > 18) added = null;
-        if (!added) {
-          const before = snapshot();
-          const hit = parseCollector(await readCode(), await loadSets());
-          if (hit) {
-            const card = await byCode(hit.set, hit.number, hit.lang);
-            if (card) {
-              added = before;
-              if (await nameMatches(card)) { add(card); status('Añadida. Pon la siguiente carta.'); }
-              else { showResults([card]); status('El nombre no coincide claramente. Comprueba y pulsa «Añadir».'); }
-            }
-          } else status('Buscando el código… (en cartas antiguas, pulsa «Leer nombre»)');
-        }
-      } catch (e) { status('Error: ' + e.message); }
+      try { await scanOnce(); } catch (e) { status('Error: ' + e.message); await wait(1000); }
       busy = false;
     }
-    setTimeout(tick, 300);
+    setTimeout(tick, 120);
   }
+
+  let lock = null;
+  const keepAwake = async () => { try { lock = await navigator.wakeLock?.request('screen'); } catch { /* no disponible */ } };
+  document.addEventListener('visibilitychange', () => { if (scanning && !document.hidden) keepAwake(); });
 
   $('#start').onclick = async () => {
     if (scanning) {
       scanning = false;
       video.srcObject.getTracks().forEach(t => t.stop());
+      lock?.release().catch(() => {}); outline(null);
       $('#start').textContent = 'Iniciar cámara'; $('#byName').disabled = true; $('#torch').hidden = true;
       return status('Cámara parada.');
     }
     $('#start').disabled = true;
     try {
+      const Audio = window.AudioContext || window.webkitAudioContext;
+      audio = audio || (Audio && new Audio()); audio?.resume();
       status('Preparando…');
-      video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1440 } } });
+      video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 2560 }, height: { ideal: 1920 } } });
       await video.play();
       await getWorker();
-      const track = video.srcObject.getVideoTracks()[0];
+      const track = video.srcObject.getVideoTracks()[0], can = track.getCapabilities?.() || {};
+      if (can.focusMode?.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
       let light = false;
-      $('#torch').hidden = !track.getCapabilities?.().torch;
+      $('#torch').hidden = !can.torch;
       $('#torch').onclick = () => track.applyConstraints({ advanced: [{ torch: light = !light }] });
-      scanning = true; added = null;
+      scanning = true; added = null; attempt = 0; mismatch = null;
+      keepAwake();
       $('#start').textContent = 'Parar cámara'; $('#byName').disabled = false;
-      status('Encaja la carta en el marco.');
+      status('Pon una carta dentro del marco.');
       tick();
     } catch (e) {
       video.srcObject?.getTracks().forEach(t => t.stop());
@@ -255,22 +410,7 @@
     $('#start').disabled = false;
   };
 
-  $('#byName').onclick = async () => {
-    $('#byName').disabled = true;
-    scanning = false;
-    try {
-      while (busy) await new Promise(r => setTimeout(r, 100));
-      status('Leyendo el nombre…');
-      const title = await readTitle();
-      $('#query').value = title;
-      const list = await search(title);
-      showResults(list);
-      status(list.length ? 'Elige tu edición.' : 'Sin resultados. Corrige el nombre y pulsa «Buscar».');
-    } catch (e) { status('Error: ' + e.message); }
-    added = snapshot();
-    scanning = true; $('#byName').disabled = false;
-    tick();
-  };
+  $('#byName').onclick = () => { showResults([]); added = null; force = true; status('Leyendo el nombre…'); };
 
   $('#manual').onsubmit = async e => {
     e.preventDefault();

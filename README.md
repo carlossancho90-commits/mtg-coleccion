@@ -21,8 +21,11 @@ Para identificar cartas hace falta conexión; la tabla se puede consultar sin el
 
 ## Uso
 
-- **Cartas desde 2015 aprox.**: encaja la carta en el marco; se lee el código de edición, número e idioma.
-- **Cartas antiguas**: «Leer nombre» y elige la edición, o escribe el nombre.
+- Pon la carta dentro del marco; no hace falta encajarla ni que esté recta. La línea amarilla indica que la ha encontrado,
+  y se pone verde (con un pitido) al añadirla.
+- **Cartas desde 2015 aprox.**: se añaden solas por su código de edición, número e idioma.
+- **Cartas antiguas**: se leen por el nombre. Si hay varias ediciones posibles, toca la tuya (la más parecida sale primero)
+  u «Omitir esta carta».
 - **Manual**: `m21 123` o el nombre.
 - Marca **Foil** antes de escanear las brillantes.
 - Para añadir otra copia igual, retira la carta y vuelve a ponerla, o pulsa **+1**.
