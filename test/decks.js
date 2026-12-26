@@ -17,7 +17,7 @@ const server = http.createServer((q, s) => {
   await page.addInitScript(c => { if (!localStorage.getItem('mtg-coleccion-v1')) localStorage.setItem('mtg-coleccion-v1', c); }, JSON.stringify([card('a', 'Alfa', 1, 'Rojo'), card('b', 'Beta', 3, 'Azul')]));
   await page.route('https://api.scryfall.com/**', r => {
     const u = new URL(r.request().url()).pathname;
-    r.fulfill({ headers: { 'access-control-allow-origin': '*' }, json: u === '/sets' ? { data: [{ code: 'm21' }] } : { id: 'n', name: 'Nueva', set: 'm21', set_name: 'Core', collector_number: '5', lang: 'en', colors: [], type_line: 'Artifact', cmc: 1 } });
+    r.fulfill({ headers: { 'access-control-allow-origin': '*' }, json: u === '/sets' ? { data: [{ code: 'm21' }] } : u.includes('/10') ? { id: 'k10', name: 'Jefe', set: 'm21', set_name: 'Core', collector_number: '10', lang: 'en', colors: [], type_line: 'Legendary Creature', cmc: 4 } : { id: 'n', name: 'Nueva', set: 'm21', set_name: 'Core', collector_number: '5', lang: 'en', colors: [], type_line: 'Artifact', cmc: 1 } });
   });
   const text = s => page.textContent(s), data = () => page.evaluate(() => ({ c: JSON.parse(localStorage['mtg-coleccion-v1']), d: JSON.parse(localStorage['mtg-barajas-v1']) }));
   const tab = t => page.click(`nav [data-tab=${t}]`), shot = n => process.env.SHOTS && page.screenshot({ path: `${process.env.SHOTS}/${n}.png` });
@@ -67,12 +67,32 @@ const server = http.createServer((q, s) => {
   await page.selectOption('#fColor', 'Rojo'); await page.selectOption('#moveTo', red); await page.click('#move');
   ({ c } = await data()); assert.deepStrictEqual(c[0].decks, { [red]: 1 });
 
+  // Escanear baraja a baraja
+  const scan = async n => { await page.fill('#query', 'm21 ' + n); await page.click('#manual button'); await page.click('#results li button'); };
+  await tab('decks'); await page.click('#scanDeck');
+  assert((await text('#deckState')).includes('Escanea primero el comandante')); await shot('guia1');
+  await scan(10);
+  assert((await text('#deckState')).startsWith('1 de 100'));
+  let deck = (await data()).d.at(-1); assert.deepStrictEqual([deck.name, deck.commander], ['Jefe', 'k10']);
+  await page.click('#last >> text=−1');
+  assert((await text('#deckState')).includes('comandante'), 'al quitarlo se vuelve a pedir');
+  await scan(10); await scan(5); await scan(5);
+  assert((await text('#deckState')).includes('ya estaba')); await page.evaluate(() => scrollTo(0, 0)); await shot('guia2');
+  await page.click('#last >> text=−1'); assert((await text('#deckState')).startsWith('2 de 100'));
+  await page.click('#endDeck'); await page.fill('#assign .line:has-text("Isla") input', '35'); await shot('guia3');
+  await page.click('#assign >> text=Siguiente baraja'); await page.waitForTimeout(200);
+  assert((await text('#deckState')).includes('Escanea primero el comandante'));
+  deck = (await data()).d; assert.deepStrictEqual([deck.length, deck[2].basics.U, deck[3].waiting], [4, 35, true]);
+  await page.click('#endDeck'); assert.strictEqual((await data()).d.length, 3, 'cancelar no deja barajas vacías');
+  assert.strictEqual(await page.inputValue('#target'), '-');
+  await tab('list');
+
   // Copia de seguridad: ida y vuelta, y formato antiguo
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#backup')]);
   const copy = fs.readFileSync(await dl.path()), before = await data();
   await tab('decks'); await shot('barajas');
   await page.click('#deckList li:has-text("Rojo rápido") >> text=Eliminar baraja');
-  let now = await data(); assert.strictEqual(now.d.length, 1); assert.strictEqual(now.c.length, 3, 'deshacer no borra cartas');
+  let now = await data(); assert.strictEqual(now.d.length, 2); assert.strictEqual(now.c.length, before.c.length, 'deshacer no borra cartas');
   await page.setInputFiles('#restore', { name: 'c.json', mimeType: 'application/json', buffer: copy });
   await page.waitForTimeout(300); assert.deepStrictEqual(await data(), before);
   await page.setInputFiles('#restore', { name: 'v.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify([card('z', 'Zeta', 2, 'Verde')])) });

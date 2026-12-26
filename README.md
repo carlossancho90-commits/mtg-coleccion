@@ -34,6 +34,8 @@ Para identificar cartas hace falta conexión; la tabla se puede consultar sin el
 ## Barajas
 
 - **Barajas → «Crear una baraja con ellas»** mete en una baraja todas las cartas que aún no tienen.
+- **+ Nueva** (en Escanear) guía el escaneo de una baraja: primero el comandante, que le da nombre, y después el resto,
+  con la cuenta sobre 100 y aviso si una carta se repite. Al terminar, anota las tierras básicas y pasa a la siguiente.
 - En **Escanear**, «Guardar en» elige a qué baraja van las cartas nuevas.
 - En **Colección** puedes filtrar por baraja, mover de golpe las cartas mostradas o repartir las copias de una
   carta tocando su columna «Baraja» (ahí también se marca el comandante).

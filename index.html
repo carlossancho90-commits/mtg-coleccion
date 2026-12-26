@@ -17,17 +17,21 @@
 </nav>
 
 <section id="scan">
+  <div id="deckBar">
+    <div class="row"><label>Guardar en: <select id="target"></select></label><button id="startDeck">+ Nueva</button></div>
+  </div>
   <div id="camera">
     <video playsinline muted></video>
     <div id="frame"></div>
     <svg id="outline"><polygon points=""/></svg>
     <div id="focus"></div>
+    <p id="deckState" role="status"></p>
   </div>
   <p id="status" role="status">Pulsa «Iniciar cámara».</p>
   <div class="row"><button id="skip" hidden>Omitir esta carta</button></div>
   <input id="narrow" placeholder="Filtrar: edición, año o idioma (p. ej. «mirage es»)" hidden>
   <ul id="results"></ul>
-  <label class="row">Guardar en: <select id="target"></select></label>
+  <div id="last"></div>
   <div class="row">
     <button id="start" class="primary">Iniciar cámara</button>
     <button id="byName" disabled>Leer por nombre</button>
@@ -37,7 +41,7 @@
     <label><input type="checkbox" id="foil"> Foil</label>
     <label><input type="checkbox" id="sound" checked> Sonido</label>
   </div>
-  <div id="last"></div>
+  <button id="endDeck" hidden>Terminar baraja</button>
   <form id="manual" class="row">
     <input id="query" placeholder="Nombre, o edición y número (m21 123)" autocomplete="off">
     <button>Buscar</button>
@@ -67,10 +71,11 @@
 </section>
 
 <section id="decks" hidden>
+  <div class="row"><button id="scanDeck" class="primary">Escanear una baraja nueva</button></div>
   <div id="loose"></div>
   <form id="newDeck" class="row">
     <input id="deckName" placeholder="Nombre de la baraja" maxlength="60" autocomplete="off" required>
-    <button class="primary">Crear baraja</button>
+    <button>Crear vacía</button>
   </form>
   <ul id="deckList"></ul>
 </section>

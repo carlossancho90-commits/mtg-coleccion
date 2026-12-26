@@ -19,7 +19,7 @@
   function save() {
     try { localStorage.setItem(DECKS, JSON.stringify(decks)); localStorage.setItem(KEY, JSON.stringify(cards)); }
     catch { alert('No queda espacio en el navegador. Guarda una copia ahora.'); }
-    deckSelects();
+    deckSelects(); deckBar();
     $('#total').textContent = cards.reduce((n, c) => n + c.qty, 0);
   }
 
@@ -134,14 +134,15 @@
   const BASICS = { W: 'Llanura', U: 'Isla', B: 'Pantano', R: 'Montaña', G: 'Bosque', C: 'Yermo' };
   const basics = d => Object.keys(BASICS).reduce((n, k) => n + (d.basics?.[k] || 0), 0);
 
-  function editBasics(d) {
-    const box = $('#assign'), sum = el('p'), close = button('Listo', () => box.close());
+  // `next`: se está terminando de escanear la baraja y se ofrece pasar a otra
+  function editBasics(d, next) {
+    const box = $('#assign'), sum = el('p'), close = button(next ? 'Siguiente baraja' : 'Listo', () => { box.close(); if (next) startDeck(); });
     const show = () => {
       const scanned = deckTotal(d.id), all = scanned + basics(d);
       sum.textContent = `${scanned} escaneadas + ${basics(d)} básicas = ${all}.` + (all < 100 ? ` Para una baraja de Commander (100) faltan ${100 - all}.` : '');
     };
     close.className = 'primary';
-    box.replaceChildren(el('h3', 'Tierras básicas sin escanear'), el('small', d.name), ...Object.entries(BASICS).map(([k, name]) => {
+    box.replaceChildren(el('h3', next ? 'Baraja terminada' : 'Tierras básicas sin escanear'), el('small', d.name + (next ? ': anota las tierras básicas que no has escaneado' : '')), ...Object.entries(BASICS).map(([k, name]) => {
       const line = el('label'), input = el('input'); line.className = 'line';
       input.type = 'number'; input.min = 0; input.max = 99; input.inputMode = 'numeric'; input.placeholder = '0'; input.value = d.basics?.[k] || '';
       input.oninput = () => {
@@ -151,7 +152,50 @@
       line.append(el('span', name), input);
       return line;
     }), sum, close);
+    if (next) {
+      const row = el('div'); row.className = 'row';
+      row.append(button('No hay más', () => { box.close(); setTarget(LOOSE); }), button('Seguir con esta', () => box.close()));
+      box.append(row);
+    }
     show(); box.showModal();
+  }
+
+  // --- Escanear baraja a baraja: primero el comandante, luego el resto ---
+  const NEW = 'Baraja nueva';
+  let warning = '';
+
+  function setTarget(id) {
+    $('#target').value = id; localStorage.setItem(TARGET, target());
+    warning = ''; showLast(null); deckBar();
+  }
+
+  function startDeck() {
+    // Una baraja empezada y aún vacía se aprovecha
+    const deck = decks.find(d => d.waiting && !deckTotal(d.id)) || Object.assign(createDeck(NEW), { waiting: true });
+    save(); setTarget(deck.id); openTab('scan');
+  }
+
+  function deckBar() {
+    const d = decks.find(x => x.id === target()), n = d ? deckTotal(d.id) : 0, all = d ? n + basics(d) : 0;
+    $('#deckState').textContent = warning || (!d ? '' : d.waiting ? '👑 Escanea primero el comandante' :
+      d.commander ? `${all} de 100 cartas${all === 100 ? ' ✓ Completa' : all > 100 ? ': sobran ' + (all - 100) : ''}${basics(d) ? ` (${basics(d)} básicas)` : ''}` : plural(all));
+    $('#deckState').classList.toggle('warn', !!warning);
+    $('#endDeck').hidden = !d; $('#startDeck').hidden = !!d?.waiting;
+    $('#endDeck').textContent = d?.waiting && !n ? 'Cancelar' : 'Terminar baraja y pasar a la siguiente';
+  }
+
+  // Se acaba de añadir `entry` a la baraja `d`
+  function placed(entry, card, d) {
+    warning = '';
+    if (d.waiting) {
+      if (/Legendary/.test(card.type_line || '') || confirm(`«${entry.name}» no es legendaria. ¿Es el comandante de la baraja?`)) {
+        d.commander = cardKey(entry); delete d.waiting;
+        if (d.name === NEW) { d.name = entry.name; d.auto = true; }
+      }
+    } else if (d.commander && !/Basic/.test(card.type_line || '')) {
+      const n = cards.filter(c => c.english === entry.english).reduce((sum, c) => sum + copies(c, d.id), 0);
+      if (n > 1) warning = `⚠ «${entry.name}» ya estaba en esta baraja. Si se ha leído dos veces, pulsa −1.`;
+    }
   }
 
   function renderDecks() {
@@ -174,11 +218,11 @@
       row.className = 'row';
       li.append(el('b', d.name), el('br'), el('small', `${basics(d) ? `${deckTotal(d.id) + basics(d)} cartas: ${deckTotal(d.id)} escaneadas + ${basics(d)} tierras básicas` : `${plural(deckTotal(d.id))}, ${inside.length} distintas`}${chief ? ' · Comandante: ' + chief.name : ''}`));
       row.append(button('Ver', () => openList(d.id)),
-        button('Añadir cartas', () => { $('#target').value = d.id; localStorage.setItem(TARGET, d.id); openTab('scan'); }),
+        button('Añadir cartas', () => { setTarget(d.id); openTab('scan'); }),
         button('Tierras básicas', () => editBasics(d)),
         button('Renombrar', () => {
           const name = prompt('Nuevo nombre:', d.name);
-          if (name?.trim()) { d.name = name.trim(); save(); renderDecks(); }
+          if (name?.trim()) { d.name = name.trim(); delete d.auto; save(); renderDecks(); }
         }),
         button('Eliminar baraja', () => {
           if (!confirm(`¿Eliminar la baraja «${d.name}»? Sus cartas siguen en tu colección, sin baraja.`)) return;
@@ -228,6 +272,8 @@
     let entry = cards.find(c => same(c, rec));
     if (entry) entry.qty++; else cards.push(entry = rec);
     put(entry, target(), 1);
+    const deck = decks.find(d => d.id === target());
+    if (deck) placed(entry, card, deck);
     save(); showLast(entry, picture(card), target());
     navigator.vibrate?.(80);
   }
@@ -240,6 +286,13 @@
     // Si no quedan copias sueltas que quitar, salen de alguna baraja
     while (inDecks(entry) > Math.max(0, entry.qty)) put(entry, Object.keys(entry.decks)[0], -1);
     if (entry.qty <= 0) cards = cards.filter(c => c !== entry);
+    warning = '';
+    // Si se quita el comandante recién leído, se vuelve a pedir
+    const d = decks.find(x => x.id === deck);
+    if (d?.commander === cardKey(entry) && !copies(entry, deck)) {
+      delete d.commander;
+      if (!deckTotal(deck)) { d.waiting = true; if (d.auto) d.name = NEW; }
+    }
     save();
   }
 
@@ -555,7 +608,7 @@
   async function tick() {
     if (!scanning) return;
     // Con una elección pendiente se espera, para no perder ninguna carta
-    if (!busy && !asking && !$('#scan').hidden && video.videoWidth && !document.hidden) {
+    if (!busy && !asking && !$('#assign').open && !$('#scan').hidden && video.videoWidth && !document.hidden) {
       busy = true;
       try { await scanOnce(); } catch (e) { status('Error: ' + e.message); await wait(1000); }
       busy = false;
@@ -739,7 +792,15 @@
     window.scrollTo(0, 0);
   }
   document.querySelectorAll('nav button').forEach(b => b.onclick = () => openTab(b.dataset.tab));
-  $('#target').onchange = () => localStorage.setItem(TARGET, $('#target').value);
+  $('#target').onchange = () => setTarget($('#target').value);
+  $('#startDeck').onclick = $('#scanDeck').onclick = startDeck;
+  $('#endDeck').onclick = () => {
+    const d = decks.find(x => x.id === target());
+    if (!d) return;
+    if (deckTotal(d.id)) return editBasics(d, true);
+    if (d.waiting) decks = decks.filter(x => x !== d);
+    setTarget(LOOSE); save();
+  };
   $('#newDeck').onsubmit = e => {
     e.preventDefault();
     if (!$('#deckName').value.trim()) return;
@@ -788,4 +849,5 @@
   save();
   $('#target').value = localStorage.getItem(TARGET) || LOOSE;
   if ($('#target').selectedIndex < 0) $('#target').value = LOOSE;
+  deckBar();
 })();
