@@ -38,3 +38,16 @@ small { opacity: .7; }
 @keyframes focus { from { opacity: 1; transform: scale(1.5); } 40% { opacity: 1; transform: scale(1); } to { opacity: 0; } }
 #zoomBox { display: flex; align-items: center; gap: 6px; }
 #zoomBox input { padding: 0; width: 130px; }
+nav button { padding: 12px 4px; }
+#target, #moveTo, #fDeck { max-width: 60vw; }
+#deckList { list-style: none; padding: 0; }
+#deckList li, #loose:not(:empty) { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
+#deckList .row, #loose .row { margin: 8px 0 0; }
+dialog { border: 1px solid var(--line); border-radius: 12px; width: min(92vw, 420px); }
+dialog::backdrop { background: #0008; }
+dialog .line { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+dialog .line span:first-child { flex: 1; }
+dialog .line input { width: 80px; }
+#list .row > #search { flex: 1 0 100%; }
+.qty { white-space: nowrap; }
+.qty button { padding: 4px 10px; }

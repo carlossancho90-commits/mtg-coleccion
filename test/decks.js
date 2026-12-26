@@ -1,0 +1,82 @@
+// Prueba de las barajas. Uso: node test/decks.js
+const assert = require('assert'), http = require('http'), fs = require('fs'), path = require('path');
+const { chromium } = require('playwright');
+const root = path.join(__dirname, '..'), types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
+const server = http.createServer((q, s) => {
+  const f = path.join(root, q.url === '/' ? 'index.html' : q.url);
+  if (!f.startsWith(root) || !fs.existsSync(f)) return s.writeHead(404).end();
+  s.writeHead(200, { 'content-type': types[path.extname(f)] || 'application/octet-stream' }); fs.createReadStream(f).pipe(s);
+});
+(async () => {
+  await new Promise(r => server.listen(0, r));
+  const browser = await chromium.launch(), page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const errors = []; page.on('pageerror', e => errors.push(e.message));
+  let answer = 'Mi Commander'; page.on('dialog', d => d.type() === 'prompt' ? d.accept(answer) : d.accept());
+  // Colección guardada por la versión anterior, sin barajas
+  const card = (id, name, qty, color) => ({ id, foil: false, qty, name, english: name, set: 'M21', setName: 'Core', number: '1', lang: 'es', color, type: 'Criatura', cmc: 2 });
+  await page.addInitScript(c => { if (!localStorage.getItem('mtg-coleccion-v1')) localStorage.setItem('mtg-coleccion-v1', c); }, JSON.stringify([card('a', 'Alfa', 1, 'Rojo'), card('b', 'Beta', 3, 'Azul')]));
+  await page.route('https://api.scryfall.com/**', r => {
+    const u = new URL(r.request().url()).pathname;
+    r.fulfill({ headers: { 'access-control-allow-origin': '*' }, json: u === '/sets' ? { data: [{ code: 'm21' }] } : { id: 'n', name: 'Nueva', set: 'm21', set_name: 'Core', collector_number: '5', lang: 'en', colors: [], type_line: 'Artifact', cmc: 1 } });
+  });
+  const text = s => page.textContent(s), data = () => page.evaluate(() => ({ c: JSON.parse(localStorage['mtg-coleccion-v1']), d: JSON.parse(localStorage['mtg-barajas-v1']) }));
+  const tab = t => page.click(`nav [data-tab=${t}]`), shot = n => process.env.SHOTS && page.screenshot({ path: `${process.env.SHOTS}/${n}.png` });
+  await page.goto(`http://localhost:${server.address().port}/`);
+
+  await tab('decks');
+  assert((await text('#loose')).includes('4 cartas sin baraja'));
+  await page.click('#loose >> text=Crear una baraja con ellas');
+  assert((await text('#deckList')).includes('Mi Commander4 cartas, 2 distintas'));
+  assert.strictEqual(await text('#loose'), '');
+  await page.click('#deckList >> text=Tierras básicas');
+  await page.fill('#assign .line:has-text("Isla") input', '30'); await page.fill('#assign .line:has-text("Bosque") input', '6');
+  assert((await text('#assign')).includes('4 escaneadas + 36 básicas = 40. Para una baraja de Commander (100) faltan 60'));
+  await shot('basicas'); await page.click('#assign >> text=Listo'); await page.waitForTimeout(200);
+  assert((await text('#deckList')).includes('40 cartas: 4 escaneadas + 36 tierras básicas'));
+  assert.strictEqual(await text('#total'), '4', 'las básicas anotadas no suman a la colección');
+  await page.fill('#deckName', 'Rojo rápido'); await page.click('#newDeck button');
+
+  // Escanear dentro de una baraja (aquí, con la búsqueda manual)
+  await page.click('#deckList li:has-text("Rojo rápido") >> text=Añadir cartas');
+  await page.fill('#query', 'm21 5'); await page.click('#manual button'); await page.click('#results li button');
+  assert((await text('#last')).includes('Rojo rápido'));
+  await page.click('#last >> text=+1'); await page.click('#last >> text=−1');
+  let { c, d } = await data();
+  const [mine, red] = d.map(x => x.id);
+  assert.deepStrictEqual(c.map(x => [x.name, x.qty, x.decks]), [['Alfa', 1, { [mine]: 1 }], ['Beta', 3, { [mine]: 3 }], ['Nueva', 1, { [red]: 1 }]]);
+  await page.reload();
+  assert.strictEqual(await page.inputValue('#target'), red, 'recuerda la baraja activa');
+
+  // Repartir copias y marcar comandante
+  await tab('list'); await page.selectOption('#fDeck', mine);
+  assert((await text('#count')).startsWith('4 cartas'));
+  await page.click('tr:has-text("Beta") td:nth-child(3) button');
+  await page.click('#assign .line:has-text("Mi Commander") >> text="−"');
+  await page.click('#assign .line:has-text("Rojo rápido") >> text="+"');
+  await page.click('#assign .line:has-text("Mi Commander") >> text=Comandante');
+  await shot('repartir');
+  await page.click('#assign >> text=Listo'); await page.waitForTimeout(200);
+  ({ c } = await data()); assert.deepStrictEqual([c[1].qty, c[1].decks], [3, { [mine]: 2, [red]: 1 }]);
+  assert((await text('tbody')).includes('👑 Beta')); await shot('coleccion');
+
+  // En una baraja, quitar una copia quita la de esa baraja
+  await page.click('tr:has-text("Beta") td:nth-child(1) >> text="−"');
+  ({ c } = await data()); assert.deepStrictEqual([c[1].qty, c[1].decks], [2, { [mine]: 1, [red]: 1 }]);
+
+  // Mover lo filtrado
+  await page.selectOption('#fColor', 'Rojo'); await page.selectOption('#moveTo', red); await page.click('#move');
+  ({ c } = await data()); assert.deepStrictEqual(c[0].decks, { [red]: 1 });
+
+  // Copia de seguridad: ida y vuelta, y formato antiguo
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#backup')]);
+  const copy = fs.readFileSync(await dl.path()), before = await data();
+  await tab('decks'); await shot('barajas');
+  await page.click('#deckList li:has-text("Rojo rápido") >> text=Eliminar baraja');
+  let now = await data(); assert.strictEqual(now.d.length, 1); assert.strictEqual(now.c.length, 3, 'deshacer no borra cartas');
+  await page.setInputFiles('#restore', { name: 'c.json', mimeType: 'application/json', buffer: copy });
+  await page.waitForTimeout(300); assert.deepStrictEqual(await data(), before);
+  await page.setInputFiles('#restore', { name: 'v.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify([card('z', 'Zeta', 2, 'Verde')])) });
+  await page.waitForTimeout(300); now = await data(); assert.strictEqual(now.c[0].name, 'Zeta'); assert.deepStrictEqual(now.d, []);
+  assert.deepStrictEqual(errors, []);
+  console.log('OK barajas'); await browser.close(); server.close();
+})().catch(e => { console.error(e); process.exit(1); });

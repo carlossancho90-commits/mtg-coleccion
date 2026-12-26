@@ -13,6 +13,7 @@
 <nav>
   <button data-tab="scan" class="active">Escanear</button>
   <button data-tab="list">Colección (<span id="total">0</span>)</button>
+  <button data-tab="decks">Barajas</button>
 </nav>
 
 <section id="scan">
@@ -26,6 +27,7 @@
   <div class="row"><button id="skip" hidden>Omitir esta carta</button></div>
   <input id="narrow" placeholder="Filtrar: edición, año o idioma (p. ej. «mirage es»)" hidden>
   <ul id="results"></ul>
+  <label class="row">Guardar en: <select id="target"></select></label>
   <div class="row">
     <button id="start" class="primary">Iniciar cámara</button>
     <button id="byName" disabled>Leer por nombre</button>
@@ -45,13 +47,15 @@
 <section id="list" hidden>
   <div class="row">
     <input id="search" placeholder="Buscar nombre o tipo">
+    <select id="fDeck"></select>
     <select id="fColor"><option value="">Color</option></select>
     <select id="fType"><option value="">Tipo</option></select>
     <select id="fSet"><option value="">Edición</option></select>
   </div>
   <p id="count"></p>
+  <div class="row" id="moveBox"><label>Mover estas cartas a: <select id="moveTo"></select></label><button id="move">Mover</button></div>
   <div class="scroll"><table>
-    <thead><tr><th data-sort="qty">Cant.</th><th data-sort="name">Nombre</th><th data-sort="set">Edición</th><th data-sort="number">N.º</th><th data-sort="lang">Idioma</th><th data-sort="color">Color</th><th data-sort="type">Tipo</th><th data-sort="cmc">Coste</th></tr></thead>
+    <thead><tr><th data-sort="qty">Cant.</th><th data-sort="name">Nombre</th><th data-sort="decks">Baraja</th><th data-sort="set">Edición</th><th data-sort="number">N.º</th><th data-sort="lang">Idioma</th><th data-sort="color">Color</th><th data-sort="type">Tipo</th><th data-sort="cmc">Coste</th></tr></thead>
     <tbody></tbody>
   </table></div>
   <div class="row"><button id="prev">‹ Anterior</button><span id="page"></span><button id="next">Siguiente ›</button></div>
@@ -61,6 +65,17 @@
     <label class="button">Restaurar copia<input type="file" id="restore" accept=".json" hidden></label>
   </div>
 </section>
+
+<section id="decks" hidden>
+  <div id="loose"></div>
+  <form id="newDeck" class="row">
+    <input id="deckName" placeholder="Nombre de la baraja" maxlength="60" autocomplete="off" required>
+    <button class="primary">Crear baraja</button>
+  </form>
+  <ul id="deckList"></ul>
+</section>
+
+<dialog id="assign"></dialog>
 
 <script src="vendor/tesseract.min.js"></script>
 <script src="parse.js"></script>

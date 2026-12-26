@@ -3,12 +3,13 @@
   const { findCard, zone, unitTo, outset, isInner } = Detect;
   const $ = s => document.querySelector(s);
   const API = 'https://api.scryfall.com';
-  const KEY = 'mtg-coleccion-v1';
+  const KEY = 'mtg-coleccion-v1', DECKS = 'mtg-barajas-v1', TARGET = 'mtg-baraja-activa';
   const COLORS = { W: 'Blanco', U: 'Azul', B: 'Negro', R: 'Rojo', G: 'Verde' };
   const TYPES = { Creature: 'Criatura', Instant: 'Instantáneo', Sorcery: 'Conjuro', Artifact: 'Artefacto', Enchantment: 'Encantamiento', Planeswalker: 'Planeswalker', Land: 'Tierra', Battle: 'Batalla' };
   const PAGE = 100;
 
   let cards = JSON.parse(localStorage.getItem(KEY) || '[]');
+  let decks = JSON.parse(localStorage.getItem(DECKS) || '[]'); // [{ id, name, commander }]; cada carta guarda sus copias en c.decks = { id: n }
   let sets = null, workers = null, scanning = false, busy = false, page = 0, sortBy = 'name', sortDir = 1;
 
   const status = t => { $('#status').textContent = t; };
@@ -16,8 +17,9 @@
   const button = (text, fn) => { const b = el('button', text); b.type = 'button'; b.onclick = fn; return b; };
 
   function save() {
-    try { localStorage.setItem(KEY, JSON.stringify(cards)); }
+    try { localStorage.setItem(DECKS, JSON.stringify(decks)); localStorage.setItem(KEY, JSON.stringify(cards)); }
     catch { alert('No queda espacio en el navegador. Guarda una copia ahora.'); }
+    deckSelects();
     $('#total').textContent = cards.reduce((n, c) => n + c.qty, 0);
   }
 
@@ -89,31 +91,169 @@
 
   const same = (a, b) => a.id === b.id && a.foil === b.foil;
 
+  // --- Barajas ---
+  const LOOSE = '-'; // copias que no están en ninguna baraja
+  const inDecks = c => Object.values(c.decks || {}).reduce((n, v) => n + v, 0);
+  const copies = (c, deck) => !deck ? c.qty : deck === LOOSE ? c.qty - inDecks(c) : c.decks?.[deck] || 0;
+  const deckTotal = deck => cards.reduce((n, c) => n + copies(c, deck), 0);
+  const deckNames = c => decks.filter(d => copies(c, d.id)).map(d => d.name + (copies(c, d.id) > 1 ? ' ×' + copies(c, d.id) : ''));
+  const target = () => decks.some(d => d.id === $('#target').value) ? $('#target').value : LOOSE;
+
+  function put(c, deck, delta) {
+    if (deck === LOOSE || !deck) return;
+    const n = copies(c, deck) + delta;
+    c.decks = { ...c.decks };
+    if (n > 0) c.decks[deck] = n; else delete c.decks[deck];
+  }
+
+  // Pasa `n` copias de una baraja (o de las sueltas) a otra
+  function moveCopies(c, from, to, n = copies(c, from)) {
+    n = Math.min(n, copies(c, from));
+    put(c, from, -n); put(c, to, n);
+  }
+
+  function createDeck(name) {
+    const deck = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: name.trim() };
+    decks.push(deck);
+    return deck;
+  }
+
+  function deckSelects() {
+    const fill = (select, first) => {
+      const current = select.value;
+      select.replaceChildren(...first.map(([v, t]) => new Option(t, v)), ...decks.map(d => new Option(d.name, d.id)));
+      select.value = current;
+      if (select.selectedIndex < 0) select.selectedIndex = 0;
+    };
+    fill($('#target'), [[LOOSE, 'Sin baraja']]);
+    fill($('#fDeck'), [['', 'Todas las barajas'], [LOOSE, 'Sin baraja']]);
+    fill($('#moveTo'), [[LOOSE, 'Sin baraja']]);
+  }
+
+  // Tierras básicas anotadas a mano: cuentan para la baraja, no para la colección
+  const BASICS = { W: 'Llanura', U: 'Isla', B: 'Pantano', R: 'Montaña', G: 'Bosque', C: 'Yermo' };
+  const basics = d => Object.keys(BASICS).reduce((n, k) => n + (d.basics?.[k] || 0), 0);
+
+  function editBasics(d) {
+    const box = $('#assign'), sum = el('p'), close = button('Listo', () => box.close());
+    const show = () => {
+      const scanned = deckTotal(d.id), all = scanned + basics(d);
+      sum.textContent = `${scanned} escaneadas + ${basics(d)} básicas = ${all}.` + (all < 100 ? ` Para una baraja de Commander (100) faltan ${100 - all}.` : '');
+    };
+    close.className = 'primary';
+    box.replaceChildren(el('h3', 'Tierras básicas sin escanear'), el('small', d.name), ...Object.entries(BASICS).map(([k, name]) => {
+      const line = el('label'), input = el('input'); line.className = 'line';
+      input.type = 'number'; input.min = 0; input.max = 99; input.inputMode = 'numeric'; input.placeholder = '0'; input.value = d.basics?.[k] || '';
+      input.oninput = () => {
+        d.basics = { ...d.basics, [k]: Math.min(99, Math.max(0, parseInt(input.value, 10) || 0)) };
+        save(); show();
+      };
+      line.append(el('span', name), input);
+      return line;
+    }), sum, close);
+    show(); box.showModal();
+  }
+
+  function renderDecks() {
+    const free = deckTotal(LOOSE), box = $('#loose');
+    box.replaceChildren();
+    if (free) {
+      box.append(el('b', `${plural(free)} sin baraja`));
+      const row = el('div'); row.className = 'row';
+      row.append(button('Crear una baraja con ellas', () => {
+        const name = prompt(`Nombre de la baraja para estas ${free} cartas:`, 'Commander');
+        if (!name?.trim()) return;
+        const deck = createDeck(name);
+        cards.forEach(c => moveCopies(c, LOOSE, deck.id));
+        save(); renderDecks();
+      }), button('Ver', () => openList(LOOSE)));
+      box.append(row);
+    }
+    $('#deckList').replaceChildren(...decks.map(d => {
+      const li = el('li'), row = el('div'), inside = cards.filter(c => copies(c, d.id)), chief = inside.find(c => cardKey(c) === d.commander);
+      row.className = 'row';
+      li.append(el('b', d.name), el('br'), el('small', `${basics(d) ? `${deckTotal(d.id) + basics(d)} cartas: ${deckTotal(d.id)} escaneadas + ${basics(d)} tierras básicas` : `${plural(deckTotal(d.id))}, ${inside.length} distintas`}${chief ? ' · Comandante: ' + chief.name : ''}`));
+      row.append(button('Ver', () => openList(d.id)),
+        button('Añadir cartas', () => { $('#target').value = d.id; localStorage.setItem(TARGET, d.id); openTab('scan'); }),
+        button('Tierras básicas', () => editBasics(d)),
+        button('Renombrar', () => {
+          const name = prompt('Nuevo nombre:', d.name);
+          if (name?.trim()) { d.name = name.trim(); save(); renderDecks(); }
+        }),
+        button('Eliminar baraja', () => {
+          if (!confirm(`¿Eliminar la baraja «${d.name}»? Sus cartas siguen en tu colección, sin baraja.`)) return;
+          cards.forEach(c => moveCopies(c, d.id, LOOSE));
+          decks = decks.filter(x => x !== d);
+          save(); renderDecks();
+        }));
+      li.append(row);
+      return li;
+    }));
+  }
+
+  const plural = n => n === 1 ? '1 carta' : n + ' cartas';
+  const cardKey = c => c.id + (c.foil ? '*' : '');
+
+  // Ventana para repartir las copias de una carta
+  function assign(c) {
+    const box = $('#assign'), close = button('Listo', () => box.close());
+    const free = copies(c, LOOSE);
+    close.className = 'primary';
+    box.replaceChildren(el('h3', c.name + (c.foil ? ' ★' : '')), el('p', `Tienes ${c.qty}. Sin baraja: ${free}.`), ...decks.map(d => {
+      const line = el('div'), n = copies(c, d.id); line.className = 'line';
+      const less = button('−', () => { put(c, d.id, -1); save(); assign(c); }), more = button('+', () => { put(c, d.id, 1); save(); assign(c); });
+      less.disabled = !n; more.disabled = !free;
+      line.append(el('span', d.name), less, el('span', n), more);
+      if (n) {
+        const chief = d.commander === cardKey(c);
+        line.append(button(chief ? '👑' : 'Comandante', () => { d.commander = chief ? undefined : cardKey(c); save(); assign(c); }));
+      }
+      return line;
+    }));
+    if (!decks.length) box.append(el('p', 'Aún no hay barajas. Créalas en la pestaña «Barajas».'));
+    else if (!free) box.append(el('p', 'Para pasarla a otra baraja, quítala antes con «−».'));
+    box.append(close);
+    if (!box.open) box.showModal();
+  }
+  $('#assign').onclose = () => { render(); renderDecks(); };
+
+  function openList(deck) {
+    for (const id of ['#search', '#fColor', '#fType', '#fSet']) $(id).value = '';
+    $('#fDeck').value = deck; page = 0;
+    openTab('list');
+  }
+
   function add(card) {
     const rec = toRecord(card, $('#foil').checked);
     let entry = cards.find(c => same(c, rec));
     if (entry) entry.qty++; else cards.push(entry = rec);
-    save(); showLast(entry, picture(card));
+    put(entry, target(), 1);
+    save(); showLast(entry, picture(card), target());
     navigator.vibrate?.(80);
   }
 
-  function change(entry, delta) {
+  // Suma o quita copias de la colección; `deck` es la baraja en la que se está trabajando
+  function change(entry, delta, deck) {
+    if (delta < 0 && deck && !copies(entry, deck)) return;
     entry.qty += delta;
+    if (deck) put(entry, deck, delta);
+    // Si no quedan copias sueltas que quitar, salen de alguna baraja
+    while (inDecks(entry) > Math.max(0, entry.qty)) put(entry, Object.keys(entry.decks)[0], -1);
     if (entry.qty <= 0) cards = cards.filter(c => c !== entry);
     save();
   }
 
-  function showLast(entry, src) {
+  function showLast(entry, src, deck) {
     const box = $('#last');
     box.replaceChildren();
     if (!entry || entry.qty <= 0) return;
     const img = el('img'); img.alt = ''; if (src) img.src = src; else img.hidden = true;
     const info = el('div', `✓ ${entry.name}${entry.foil ? ' ★' : ''} `);
-    info.append(el('small', `${entry.set} ${entry.number} · ${entry.lang} · tienes ${entry.qty}`));
+    info.append(el('small', `${entry.set} ${entry.number} · ${entry.lang} · tienes ${entry.qty}${deck !== LOOSE ? ' · ' + (decks.find(d => d.id === deck)?.name || '') : ''}`));
     const controls = el('div');
     controls.append(
-      button('−1', () => { change(entry, -1); showLast(entry, src); }),
-      button('+1', () => { change(entry, 1); showLast(entry, src); }));
+      button('−1', () => { change(entry, -1, deck); showLast(entry, src, deck); }),
+      button('+1', () => { change(entry, 1, deck); showLast(entry, src, deck); }));
     box.append(img, info, controls);
   }
 
@@ -550,38 +690,66 @@
     if (select.selectedIndex < 0) select.value = '';
   }
 
+  // Entradas que pasan los filtros, sin paginar
+  function filtered() {
+    const q = normalize($('#search').value), color = $('#fColor').value, type = $('#fType').value, set = $('#fSet').value, deck = $('#fDeck').value;
+    return cards.filter(c => copies(c, deck) > 0 && (!color || c.color === color) && (!type || c.type === type) && (!set || c.set === set) &&
+      (!q || normalize(`${c.name} ${c.english} ${c.type}`).includes(q)));
+  }
+
   function render() {
     options($('#fColor'), cards.map(c => c.color));
     options($('#fType'), cards.map(c => c.type));
     options($('#fSet'), cards.map(c => c.set));
-    const q = normalize($('#search').value), color = $('#fColor').value, type = $('#fType').value, set = $('#fSet').value;
-    const rows = cards.filter(c => (!color || c.color === color) && (!type || c.type === type) && (!set || c.set === set) &&
-      (!q || normalize(`${c.name} ${c.english} ${c.type}`).includes(q)))
-      .sort((a, b) => sortDir * String(a[sortBy]).localeCompare(String(b[sortBy]), 'es', { numeric: true }));
+    const deck = $('#fDeck').value, info = decks.find(d => d.id === deck);
+    const value = c => sortBy === 'decks' ? deckNames(c).join(', ') : sortBy === 'qty' ? copies(c, deck) : c[sortBy];
+    const rows = filtered().sort((a, b) => sortDir * String(value(a)).localeCompare(String(value(b)), 'es', { numeric: true }));
     const pages = Math.max(1, Math.ceil(rows.length / PAGE));
     page = Math.min(Math.max(page, 0), pages - 1);
-    $('#count').textContent = `${rows.reduce((n, c) => n + c.qty, 0)} cartas, ${rows.length} distintas`;
+    $('#count').textContent = `${rows.reduce((n, c) => n + copies(c, deck), 0)} cartas, ${rows.length} distintas`;
+    if (info && basics(info)) $('#count').textContent += ` (más ${basics(info)} tierras básicas sin escanear)`;
+    $('#moveBox').hidden = !decks.length || !rows.length;
     $('#page').textContent = `${page + 1} / ${pages}`;
     $('tbody').replaceChildren(...rows.slice(page * PAGE, (page + 1) * PAGE).map(c => {
-      const tr = el('tr'), qty = el('td');
-      qty.append(button('−', () => { change(c, -1); render(); }), ` ${c.qty} `, button('+', () => { change(c, 1); render(); }));
-      const name = el('td', c.name + (c.foil ? ' ★' : ''));
+      const tr = el('tr'), qty = el('td'); qty.className = 'qty';
+      qty.append(button('−', () => { change(c, -1, deck); render(); }), ` ${copies(c, deck)} `, button('+', () => { change(c, 1, deck); render(); }));
+      const name = el('td', (info?.commander === cardKey(c) ? '👑 ' : '') + c.name + (c.foil ? ' ★' : ''));
       if (c.name !== c.english) name.append(el('br'), el('small', c.english));
+      const where = el('td'); where.append(button(deckNames(c).join(', ') || 'Asignar', () => assign(c)));
       const edition = el('td', c.set); edition.title = c.setName;
-      tr.append(qty, name, edition, ...[c.number, c.lang, c.color, c.type, c.cmc].map(v => el('td', v)));
+      tr.append(qty, name, where, edition, ...[c.number, c.lang, c.color, c.type, c.cmc].map(v => el('td', v)));
       return tr;
     }));
   }
 
-  document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
-    document.querySelectorAll('nav button').forEach(x => x.classList.toggle('active', x === b));
-    for (const id of ['scan', 'list']) $('#' + id).hidden = id !== b.dataset.tab;
-    if (b.dataset.tab === 'list') render();
-  });
+  $('#move').onclick = () => {
+    const from = $('#fDeck').value, to = $('#moveTo').value, rows = filtered(), name = $('#moveTo').selectedOptions[0].text;
+    if (from === to) return alert('Ya están ahí.');
+    const n = rows.reduce((sum, c) => sum + copies(c, from) - (from ? 0 : copies(c, to)), 0);
+    if (!n || !confirm(`¿Mover ${n} cartas a «${name}»?${from ? '' : ' Saldrán de la baraja en la que estén.'}`)) return;
+    for (const c of rows) for (const f of from ? [from] : [LOOSE, ...decks.map(d => d.id)]) if (f !== to) moveCopies(c, f, to);
+    save(); render();
+  };
+
+  function openTab(tab) {
+    document.querySelectorAll('nav button').forEach(x => x.classList.toggle('active', x.dataset.tab === tab));
+    for (const id of ['scan', 'list', 'decks']) $('#' + id).hidden = id !== tab;
+    if (tab === 'list') render();
+    if (tab === 'decks') renderDecks();
+    window.scrollTo(0, 0);
+  }
+  document.querySelectorAll('nav button').forEach(b => b.onclick = () => openTab(b.dataset.tab));
+  $('#target').onchange = () => localStorage.setItem(TARGET, $('#target').value);
+  $('#newDeck').onsubmit = e => {
+    e.preventDefault();
+    if (!$('#deckName').value.trim()) return;
+    createDeck($('#deckName').value); $('#deckName').value = '';
+    save(); renderDecks();
+  };
   document.querySelectorAll('th').forEach(th => th.onclick = () => {
     sortDir = sortBy === th.dataset.sort ? -sortDir : 1; sortBy = th.dataset.sort; render();
   });
-  for (const id of ['#search', '#fColor', '#fType', '#fSet']) $(id).oninput = () => { page = 0; render(); };
+  for (const id of ['#search', '#fDeck', '#fColor', '#fType', '#fSet']) $(id).oninput = () => { page = 0; render(); };
   $('#prev').onclick = () => { page--; render(); };
   $('#next').onclick = () => { page++; render(); };
 
@@ -591,16 +759,26 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
   $('#csv').onclick = () => {
-    const cols = { qty: 'Cantidad', name: 'Nombre', english: 'Nombre en inglés', set: 'Edición', setName: 'Nombre de la edición', number: 'Número', lang: 'Idioma', foil: 'Foil', color: 'Color', type: 'Tipo', cmc: 'Coste' };
-    const rows = cards.map(c => Object.keys(cols).map(k => csvCell(k === 'foil' ? (c.foil ? 'sí' : 'no') : c[k])).join(';'));
+    const cols = { qty: 'Cantidad', name: 'Nombre', english: 'Nombre en inglés', set: 'Edición', setName: 'Nombre de la edición', number: 'Número', lang: 'Idioma', foil: 'Foil', color: 'Color', type: 'Tipo', cmc: 'Coste', decks: 'Barajas' };
+    const rows = cards.map(c => Object.keys(cols).map(k => csvCell(k === 'decks' ? deckNames(c).join(', ') : k === 'foil' ? (c.foil ? 'sí' : 'no') : c[k])).join(';'));
     download('coleccion-magic.csv', '\ufeff' + [Object.values(cols).join(';'), ...rows].join('\r\n'), 'text/csv');
   };
-  $('#backup').onclick = () => download('coleccion-magic.json', JSON.stringify(cards), 'application/json');
+  $('#backup').onclick = () => download('coleccion-magic.json', JSON.stringify({ cards, decks }), 'application/json');
   $('#restore').onchange = async e => {
     try {
-      const data = JSON.parse(await e.target.files[0].text());
+      const file = JSON.parse(await e.target.files[0].text());
+      // Las copias antiguas son solo la lista de cartas, sin barajas
+      const data = Array.isArray(file) ? file : file?.cards, saved = file?.decks || [];
+      if (!Array.isArray(saved) || !saved.every(d => d && typeof d.id === 'string' && typeof d.name === 'string')) throw new Error('formato no válido');
       if (!Array.isArray(data) || !data.every(c => c && typeof c.id === 'string' && typeof c.name === 'string' && Number.isInteger(c.qty) && c.qty > 0)) throw new Error('formato no válido');
-      if (confirm(`Se sustituirá la colección actual por la copia (${data.length} entradas). ¿Continuar?`)) { cards = data; save(); render(); }
+      if (confirm(`Se sustituirá la colección actual por la copia (${data.length} entradas). ¿Continuar?`)) {
+        cards = data; decks = saved;
+        for (const c of cards) {
+          c.decks = Object.fromEntries(Object.entries(c.decks || {}).filter(([id, n]) => decks.some(d => d.id === id) && Number.isInteger(n) && n > 0));
+          if (inDecks(c) > c.qty) c.decks = {};
+        }
+        save(); render();
+      }
     } catch (err) { alert('No se pudo restaurar: ' + err.message); }
     e.target.value = '';
   };
@@ -608,4 +786,6 @@
   navigator.serviceWorker?.register('sw.js').catch(() => {});
   navigator.storage?.persist?.();
   save();
+  $('#target').value = localStorage.getItem(TARGET) || LOOSE;
+  if ($('#target').selectedIndex < 0) $('#target').value = LOOSE;
 })();

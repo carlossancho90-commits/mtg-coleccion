@@ -31,6 +31,15 @@ Para identificar cartas hace falta conexión; la tabla se puede consultar sin el
 - Marca **Foil** antes de escanear las brillantes.
 - Para añadir otra copia igual, retira la carta y vuelve a ponerla, o pulsa **+1**.
 
+## Barajas
+
+- **Barajas → «Crear una baraja con ellas»** mete en una baraja todas las cartas que aún no tienen.
+- En **Escanear**, «Guardar en» elige a qué baraja van las cartas nuevas.
+- En **Colección** puedes filtrar por baraja, mover de golpe las cartas mostradas o repartir las copias de una
+  carta tocando su columna «Baraja» (ahí también se marca el comandante).
+- **Tierras básicas** anota las que no has escaneado: cuentan para el total de la baraja, no para la colección.
+- Eliminar una baraja no borra cartas: vuelven a «Sin baraja».
+
 ## Tus datos
 
 Se guardan solo en el navegador del móvil. **Usa «Guardar copia» a menudo**: borrar los datos
