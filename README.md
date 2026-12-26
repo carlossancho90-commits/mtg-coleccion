@@ -17,7 +17,8 @@ Abre la dirección publicada y:
 - **iPhone / iPad (Safari):** botón Compartir → «Añadir a pantalla de inicio».
 
 Instala primero y escanea desde el icono: en iPhone y iPad la app instalada guarda sus datos aparte de Safari.
-Para identificar cartas hace falta conexión; la tabla se puede consultar sin ella.
+Las cartas en español e inglés se reconocen con la lista incluida en la app (`vendor/cards.json`); para otros idiomas y cartas
+más nuevas que la lista hace falta conexión. Para actualizarla: `node tools/names.js` y sube el número de `cards.json?v=` en `app.js`.
 
 ## Uso
 

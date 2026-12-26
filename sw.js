@@ -1,7 +1,7 @@
 // Guarda la app en el dispositivo. El lector (vendor/) sale de la copia; el resto se pide a la red
 // primero, para recibir actualizaciones, y de la copia si no hay conexión. Scryfall no se guarda.
 const CACHE = 'mtg-coleccion-app-1';
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'parse.js', 'detect.js', 'manifest.webmanifest', 'icon-192.png', 'vendor/tesseract.min.js', 'vendor/worker.min.js', 'vendor/eng.traineddata.gz'];
+const FILES = ['./', 'index.html', 'style.css', 'app.js', 'parse.js', 'detect.js', 'names.js', 'manifest.webmanifest', 'icon-192.png', 'vendor/tesseract.min.js', 'vendor/worker.min.js', 'vendor/eng.traineddata.gz'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));

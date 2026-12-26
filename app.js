@@ -10,7 +10,7 @@
 
   let cards = JSON.parse(localStorage.getItem(KEY) || '[]');
   let decks = JSON.parse(localStorage.getItem(DECKS) || '[]'); // [{ id, name, commander }]; cada carta guarda sus copias en c.decks = { id: n }
-  let sets = null, workers = null, scanning = false, busy = false, page = 0, sortBy = 'name', sortDir = 1;
+  let sets = null, workers = null, names = null, scanning = false, busy = false, page = 0, sortBy = 'name', sortDir = 1;
 
   const status = t => { $('#status').textContent = t; };
   const el = (tag, text) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; return e; };
@@ -25,7 +25,7 @@
 
   // --- Scryfall (con pausa entre peticiones, como piden sus normas) ---
   const wait = ms => new Promise(r => setTimeout(r, ms));
-  let queue = Promise.resolve();
+  let queue = Promise.resolve(), pausedUntil = 0;
   const seen = new Map(); // respuestas ya recibidas: repetir una lectura no repite la consulta
   const flying = new Map();
   function get(path) {
@@ -35,14 +35,17 @@
   }
 
   function request(path) {
+    const slow = /^\/cards\/(search|named)/.test(path); // las búsquedas admiten 2 por segundo; el resto, 10
     const run = queue.then(async () => {
+      if (Date.now() < pausedUntil) throw new Error('Scryfall pide esperar unos segundos');
       const r = await fetch(API + path, { headers: { Accept: 'application/json' } });
       const remember = v => { if (seen.size > 300) seen.clear(); seen.set(path, v); return v; };
       if (r.status === 404) return remember(null);
+      if (r.status === 429) pausedUntil = Date.now() + 30000;
       if (!r.ok) throw new Error('Scryfall respondió ' + r.status);
       return remember(await r.json());
     });
-    queue = queue.then(() => wait(100)); // salen espaciadas, sin esperar a que vuelva la anterior
+    queue = queue.then(() => wait(slow ? 500 : 100)); // salen espaciadas, sin esperar a que vuelva la anterior
     return run;
   }
 
@@ -277,7 +280,7 @@
   // `guessed`: se sabe qué carta es, pero no de qué edición
   function add(card, guessed) {
     const rec = toRecord(card, $('#foil').checked);
-    let entry = cards.find(c => same(c, rec));
+    let entry = cards.find(c => same(c, rec)) || (guessed && cards.find(c => c.english === rec.english && c.foil === rec.foil && c.lang === rec.lang));
     if (entry) { entry.qty++; if (!guessed) delete entry.guess; } else { cards.push(entry = rec); if (guessed) entry.guess = true; }
     put(entry, target(), 1);
     const deck = decks.find(d => d.id === target());
@@ -383,7 +386,7 @@
     return c;
   }
 
-  const TITLES = [['titleNew', 'bw'], ['titleOld', 'light'], ['title', 'bw'], ['titleNew', 'gray'], ['titleOld', 'dark'], ['title', 'gray']];
+  const TITLES = [['titleNew', 'bw'], ['titleOld', 'light'], ['titleNew', 'gray'], ['titleOld', 'dark'], ['title', 'bw'], ['titleOld', 'gray']];
 
   // Solo se leen de la foto los píxeles de la zona
   function cut(shot, quad, name, mode) {
@@ -554,8 +557,8 @@
 
   let attempt = 0, mismatch = null, force = false, upside = false;
   let votes = new Map(); // nombres dudosos ya leídos en esta carta
-  let seenTitle = null;
-  const restart = () => { seenTitle = null; attempt = 0; mismatch = null; votes = new Map(); };
+  let seenTitle = null, foreign = false;
+  const restart = () => { seenTitle = null; foreign = false; attempt = 0; mismatch = null; votes = new Map(); };
   let added = null; // imagen de la última carta resuelta; hasta que cambie no se cuenta otra
 
   function done(card, before, quad, guessed) {
@@ -623,6 +626,33 @@
     return { quad: upside ? turn(quad) : quad, mode, turned: [2, 6, 9].includes(attempt % steps.length) };
   }
 
+  // ¿Se puede dar por buena la lectura? Devuelve la carta, o null y deja anotado el voto
+  function decide(t) {
+    const m = names.match(tidy(t.text), lastLang);
+    // Se lee con claridad y no está en la lista: será de otro idioma, y se consulta sin insistir
+    if (t.sure >= 70 && normalize(tidy(t.text)).length >= 8 && (!m || m.score < .85)) foreign = true;
+    if (!m) return null;
+    const { card, score, margin, size } = m;
+    if (score === 1 && (size >= 7 || (size >= 4 && t.sure >= 80))) return card;
+    if (margin >= .1 && score >= (size >= 12 ? .82 : size >= 7 ? .85 : 2)) return card;
+    // Dudosa: tiene que salir la misma en otra lectura
+    if (size < 4 || score < (size >= 10 ? .7 : .8) || (foreign && score < .8) || (margin < .05 && score < 1)) return null;
+    const n = (votes.get(card.name) || 0) + 1; votes.set(card.name, n);
+    return n > 1 ? card : null;
+  }
+
+  // Lee el nombre de dos maneras a la vez y vale la primera que se reconozca
+  function readName(shot, quad, round) {
+    const pair = [TITLES[(round * 2) % TITLES.length], TITLES[(round * 2 + 1) % TITLES.length]];
+    return new Promise((res, rej) => {
+      let left = pair.length;
+      for (const way of pair) recognize(shot, quad, ...way).then(t => {
+        const card = decide(t);
+        if (card || !--left) res(card);
+      }, rej);
+    });
+  }
+
   let previous = null, moving = 0;
   async function scanOnce() {
     const before = snapshot(), still = previous && difference(previous, before) < 5;
@@ -636,6 +666,12 @@
     attempt = Math.floor(attempt);
     const { quad, mode, turned } = plan(quads, guide, inner);
     outline(inner ? outset(quads[0], 3) : quads[0]);
+    if (names && !exactEdition()) {
+      const card = await readName(shot, quad, turned ? attempt >> 2 : attempt);
+      if (card) { if (turned) upside = !upside; return done(card, before, quad, true); }
+      // Otros idiomas y cartas más nuevas que la lista: se consultan, pero solo tras varios intentos
+      if (attempt < 2 && !foreign) { attempt++; return status('Leyendo la carta…'); }
+    }
     const sets = await loadSets();
     const reading = recognize(shot, quad, ...TITLES[(attempt >> (turned ? 2 : 0)) % TITLES.length]);
     // Al principio el código se lee a la vez con dos contrastes, y se consulta en cuanto uno lo descifra
@@ -929,6 +965,8 @@
 
   navigator.serviceWorker?.register('sw.js').catch(() => {});
   navigator.storage?.persist?.();
+  // Lista de cartas en inglés y español: con ella se reconoce sin consultar internet
+  fetch('vendor/cards.json?v=1').then(r => r.ok ? r.json() : Promise.reject()).then(Names.build).then(n => { names = n; }).catch(() => {});
   // Prepara el lector al abrir, para que la cámara arranque antes
   getWorkers().catch(() => {});
   save();
