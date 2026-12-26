@@ -40,6 +40,8 @@ más nuevas que la lista hace falta conexión. Para actualizarla: `node tools/na
 - En **Escanear**, «Guardar en» elige a qué baraja van las cartas nuevas.
 - En **Colección** puedes filtrar por baraja, mover de golpe las cartas mostradas o repartir las copias de una
   carta tocando su columna «Baraja» (ahí también se marca el comandante).
+- **Elegir comandante**, en cada baraja, ofrece sus criaturas legendarias. Si la baraja se llama como una de ellas, se marca sola.
+- **Copiar lista** copia la baraja como texto, para compartirla o pegarla en otra web.
 - **Tierras básicas** anota las que no has escaneado: cuentan para el total de la baraja, no para la colección.
 - Eliminar una baraja no borra cartas: vuelven a «Sin baraja».
 

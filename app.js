@@ -208,7 +208,55 @@
     }
   }
 
+  const isLegend = c => /Legendary.*Creature/.test(names?.type(c.english) || '');
+
+  // Baraja sin comandante que se llama como una de sus criaturas legendarias: es ella
+  function guessCommanders() {
+    if (!names) return;
+    let changed = false;
+    for (const d of decks) {
+      if (d.commander || d.waiting || d.manual) continue;
+      const words = normalize(d.name).split(' ').filter(w => w.length > 3);
+      const fits = cards.filter(c => copies(c, d.id) && isLegend(c) &&
+        [c.name, c.english].some(x => words.includes(normalize(x.split(/[ ,]/)[0]))));
+      if (new Set(fits.map(c => c.english)).size === 1) { d.commander = cardKey(fits[0]); changed = true; }
+    }
+    if (changed) save();
+  }
+
+  function chooseCommander(d) {
+    const box = $('#assign'), inside = cards.filter(c => copies(c, d.id)), legends = inside.filter(isLegend);
+    const choose = c => { d.commander = c && cardKey(c); d.manual = true; delete d.waiting; save(); box.close(); };
+    const list = [...(legends.length ? legends : names ? [] : inside)].sort((x, y) => x.name.localeCompare(y.name, 'es'));
+    box.replaceChildren(el('h3', 'Comandante de ' + d.name), ...list.map(c => {
+      const line = el('div'); line.className = 'line';
+      line.append(el('span', (d.commander === cardKey(c) ? '👑 ' : '') + c.name), button('Elegir', () => choose(c)));
+      return line;
+    }), el('p', (list.length ? '¿No sale? ' : 'No hay criaturas legendarias en esta baraja. ') + 'Añade antes el comandante con «Añadir cartas». Si no es una criatura legendaria, márcalo desde «Ver», tocando su columna «Baraja».'));
+    const row = el('div'); row.className = 'row';
+    if (d.commander) row.append(button('Quitar comandante', () => choose(null)));
+    row.append(button('Cerrar', () => box.close()));
+    box.append(row); box.showModal();
+  }
+
+  // Lista en el formato habitual («1 Sol Ring»), que también aceptan otras webs de barajas
+  function deckText(d) {
+    const ENGLISH = { W: 'Plains', U: 'Island', B: 'Swamp', R: 'Mountain', G: 'Forest', C: 'Wastes' };
+    const inside = cards.filter(c => copies(c, d.id)), chief = inside.find(c => cardKey(c) === d.commander), count = new Map();
+    const sum = (name, n) => n > 0 && count.set(name, (count.get(name) || 0) + n);
+    for (const c of inside) sum(c.english, copies(c, d.id) - (c === chief ? 1 : 0));
+    for (const [k, name] of Object.entries(ENGLISH)) sum(name, d.basics?.[k] || 0);
+    return [...(chief ? ['Commander', '1 ' + chief.english, ''] : []), 'Deck', ...[...count].sort((x, y) => x[0].localeCompare(y[0])).map(([name, n]) => n + ' ' + name)].join('\n');
+  }
+
+  async function copyDeck(d) {
+    const text = deckText(d);
+    try { await navigator.clipboard.writeText(text); alert(`Lista de «${d.name}» copiada. Pégala donde quieras.`); }
+    catch { download(d.name.replace(/[^\p{L}\p{N} _-]/gu, '') + '.txt', text, 'text/plain'); }
+  }
+
   function renderDecks() {
+    guessCommanders();
     const free = deckTotal(LOOSE), box = $('#loose');
     box.replaceChildren();
     if (free) {
@@ -226,10 +274,12 @@
     $('#deckList').replaceChildren(...decks.map(d => {
       const li = el('li'), row = el('div'), inside = cards.filter(c => copies(c, d.id)), chief = inside.find(c => cardKey(c) === d.commander);
       row.className = 'row';
-      li.append(el('b', d.name), el('br'), el('small', `${basics(d) ? `${deckTotal(d.id) + basics(d)} cartas: ${deckTotal(d.id)} escaneadas + ${basics(d)} tierras básicas` : `${plural(deckTotal(d.id))}, ${inside.length} distintas`}${chief ? ' · Comandante: ' + chief.name : ''}`));
+      li.append(el('b', d.name), el('br'), el('small', `${basics(d) ? `${deckTotal(d.id) + basics(d)} cartas: ${deckTotal(d.id)} escaneadas + ${basics(d)} tierras básicas` : `${plural(deckTotal(d.id))}, ${inside.length} distintas`}${chief ? ' · 👑 ' + chief.name : ''}`));
       row.append(button('Ver', () => openList(d.id)),
         button('Añadir cartas', () => { setTarget(d.id); openTab('scan'); }),
+        button(chief ? 'Cambiar comandante' : '👑 Elegir comandante', () => chooseCommander(d)),
         button('Tierras básicas', () => editBasics(d)),
+        button('Copiar lista', () => copyDeck(d)),
         button('Renombrar', () => {
           const name = prompt('Nuevo nombre:', d.name);
           if (name?.trim()) { d.name = name.trim(); delete d.auto; save(); renderDecks(); }
@@ -260,7 +310,7 @@
       line.append(el('span', d.name), less, el('span', n), more);
       if (n) {
         const chief = d.commander === cardKey(c);
-        line.append(button(chief ? '👑' : 'Comandante', () => { d.commander = chief ? undefined : cardKey(c); save(); assign(c); }));
+        line.append(button(chief ? '👑' : 'Comandante', () => { d.commander = chief ? undefined : cardKey(c); d.manual = true; save(); assign(c); }));
       }
       return line;
     }));
@@ -966,7 +1016,7 @@
   navigator.serviceWorker?.register('sw.js').catch(() => {});
   navigator.storage?.persist?.();
   // Lista de cartas en inglés y español: con ella se reconoce sin consultar internet
-  fetch('vendor/cards.json?v=1').then(r => r.ok ? r.json() : Promise.reject()).then(Names.build).then(n => { names = n; }).catch(() => {});
+  fetch('vendor/cards.json?v=1').then(r => r.ok ? r.json() : Promise.reject()).then(Names.build).then(n => { names = n; if ($('#decks').hidden) guessCommanders(); else renderDecks(); }).catch(() => {});
   // Prepara el lector al abrir, para que la cámara arranque antes
   getWorkers().catch(() => {});
   save();

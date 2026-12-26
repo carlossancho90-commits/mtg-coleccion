@@ -87,7 +87,8 @@
       if (!best.length || best[0].score < .55) return null;
       return { card: toCard(refs[best[0].at]), score: best[0].score, margin: best[0].score - (best[1]?.score || 0), size: best[0].size };
     }
-    return { match, size: keys.length };
+    const typeByName = new Map(data.en.map(c => [c[0], data.types[c[1]]]));
+    return { match, size: keys.length, type: name => typeByName.get(name) || '' };
   }
 
   const api = { build, letters };

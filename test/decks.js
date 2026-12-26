@@ -3,7 +3,7 @@ const assert = require('assert'), http = require('http'), fs = require('fs'), pa
 const { chromium } = require('playwright');
 const root = path.join(__dirname, '..'), types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
 const server = http.createServer((q, s) => {
-  const f = path.join(root, q.url === '/' ? 'index.html' : q.url);
+  const f = path.join(root, q.url === '/' ? 'index.html' : q.url.split('?')[0]);
   if (!f.startsWith(root) || !fs.existsSync(f)) return s.writeHead(404).end();
   s.writeHead(200, { 'content-type': types[path.extname(f)] || 'application/octet-stream' }); fs.createReadStream(f).pipe(s);
 });
@@ -87,12 +87,35 @@ const server = http.createServer((q, s) => {
   assert.strictEqual(await page.inputValue('#target'), '-');
   await tab('list');
 
+  // Baraja sin comandante: se deduce por el nombre, y se puede elegir a mano
+  await page.evaluate(() => {
+    const c = JSON.parse(localStorage['mtg-coleccion-v1']), d = JSON.parse(localStorage['mtg-barajas-v1']);
+    const card = (id, name, english) => ({ id, foil: false, qty: 1, name, english, set: 'CMM', setName: 'x', number: '1', lang: 'es', color: 'Azul', type: 'Criatura', cmc: 3, decks: { els: 1 } });
+    c.push(card('e1', 'Elsha del Infinito', 'Elsha of the Infinite'), card('e2', 'Narset', 'Narset, Enlightened Master'), card('e3', 'Anillo solar', 'Sol Ring'));
+    d.push({ id: 'els', name: 'Elsha' });
+    localStorage['mtg-coleccion-v1'] = JSON.stringify(c); localStorage['mtg-barajas-v1'] = JSON.stringify(d);
+  });
+  await page.reload(); await tab('decks');
+  const elsha = page.locator('#deckList li:has(b:text-is("Elsha"))');
+  await elsha.locator('text=👑 Elsha del Infinito').waitFor({ timeout: 15000 });
+  await page.evaluate(() => { navigator.clipboard.writeText = async t => { window.copied = t; }; });
+  await elsha.locator('text=Copiar lista').click();
+  assert.strictEqual(await page.evaluate(() => window.copied), 'Commander\n1 Elsha of the Infinite\n\nDeck\n1 Narset, Enlightened Master\n1 Sol Ring');
+  await elsha.locator('text=Cambiar comandante').click(); await shot('comandante');
+  assert(!(await text('#assign')).includes('Anillo solar'), 'solo criaturas legendarias');
+  await page.click('#assign .line:has-text("Narset") button'); await page.waitForTimeout(200);
+  assert((await elsha.textContent()).includes('👑 Narset'));
+  await elsha.locator('text=Cambiar comandante').click(); await page.click('#assign >> text=Quitar comandante'); await page.waitForTimeout(200);
+  assert((await elsha.textContent()).includes('Elegir comandante'), 'si se quita a mano no se vuelve a deducir');
+  await shot('elsha');
+  await tab('list');
+
   // Copia de seguridad: ida y vuelta, y formato antiguo
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#backup')]);
   const copy = fs.readFileSync(await dl.path()), before = await data();
   await tab('decks'); await shot('barajas');
   await page.click('#deckList li:has-text("Rojo rápido") >> text=Eliminar baraja');
-  let now = await data(); assert.strictEqual(now.d.length, 2); assert.strictEqual(now.c.length, before.c.length, 'deshacer no borra cartas');
+  let now = await data(); assert.strictEqual(now.d.length, 3); assert.strictEqual(now.c.length, before.c.length, 'deshacer no borra cartas');
   await page.setInputFiles('#restore', { name: 'c.json', mimeType: 'application/json', buffer: copy });
   await page.waitForTimeout(300); assert.deepStrictEqual(await data(), before);
   await page.setInputFiles('#restore', { name: 'v.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify([card('z', 'Zeta', 2, 'Verde')])) });
