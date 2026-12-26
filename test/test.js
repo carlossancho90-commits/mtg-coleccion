@@ -38,7 +38,13 @@ const server = http.createServer((req, res) => {
   });
   // Cámara falsa: dibuja una carta inventada justo en la posición del marco (3:4, marco al 84 %)
   await page.addInitScript(() => {
-    navigator.mediaDevices.getUserMedia = async () => {
+    // Android simulado: abre primero el gran angular; la principal es la «0»
+    window.sent = [];
+    navigator.mediaDevices.enumerateDevices = async () => [['w', 'camera2 2, facing back'], ['f', 'camera2 1, facing front'], ['m', 'camera2 0, facing back']].map(([deviceId, label]) => ({ kind: 'videoinput', deviceId, label }));
+    const supported = navigator.mediaDevices.getSupportedConstraints();
+    navigator.mediaDevices.getSupportedConstraints = () => ({ ...supported, pointsOfInterest: true });
+    navigator.mediaDevices.getUserMedia = async ({ video }) => {
+      const id = video.deviceId?.exact || 'w';
       const c = document.createElement('canvas'); c.width = 1440; c.height = 1920;
       const g = c.getContext('2d');
       const w = 1440 * .84, h = w * 88 / 63, x = 1440 * .08, y = (1920 - h) / 2;
@@ -57,7 +63,11 @@ const server = http.createServer((req, res) => {
         }
         g.restore();
       }, 100);
-      return c.captureStream(10);
+      const stream = c.captureStream(10), track = stream.getVideoTracks()[0];
+      track.getSettings = () => ({ deviceId: id });
+      track.getCapabilities = () => ({ torch: true, zoom: { min: 1, max: 8, step: .1 }, focusMode: ['manual', 'single-shot', 'continuous'] });
+      track.applyConstraints = async c => { window.sent.push({ id, ...c.advanced[0] }); };
+      return stream;
     };
   });
   await page.goto(`http://localhost:${server.address().port}/`);
@@ -65,6 +75,16 @@ const server = http.createServer((req, res) => {
   await page.waitForSelector('#last >> text=Dragón de prueba', { timeout: 60000 });
   await page.waitForTimeout(2000);
   assert.strictEqual(await page.textContent('#total'), '1', 'la misma carta quieta no debe sumarse dos veces');
+  // Enfoque: cámara principal, continuo y con zoom; tocar enfoca en ese punto sin apagar la luz
+  const sent = () => page.evaluate(() => window.sent);
+  assert.deepStrictEqual((await sent())[0], { id: 'm', focusMode: 'continuous', zoom: 1.5 });
+  await page.click('#torch');
+  await page.click('#camera', { position: { x: 100, y: 200 } });
+  const tap = (await sent()).at(-1);
+  assert.strictEqual(tap.focusMode, 'single-shot'); assert.strictEqual(tap.torch, true); assert.strictEqual(tap.zoom, 1.5);
+  assert(Math.abs(tap.pointsOfInterest[0].x - 100 / 370) < .02, 'punto de enfoque');
+  await page.waitForTimeout(2800);
+  assert.deepStrictEqual((await sent()).at(-1), { id: 'm', focusMode: 'continuous', zoom: 1.5, torch: true });
   await page.screenshot({ path: process.env.SHOT || '/dev/null', type: 'png' });
   // Carta antigua sin código: se identifica por el nombre y se elige la edición
   await page.evaluate(() => { window.testCard = 'old'; });

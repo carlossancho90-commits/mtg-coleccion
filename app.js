@@ -1,6 +1,6 @@
 (() => {
   const { normalize, parseCollector, similarity, csvCell } = Parse;
-  const { findCard, zone, unitTo } = Detect;
+  const { findCard, zone, unitTo, outset, isInner } = Detect;
   const $ = s => document.querySelector(s);
   const API = 'https://api.scryfall.com';
   const KEY = 'mtg-coleccion-v1';
@@ -9,7 +9,7 @@
   const PAGE = 100;
 
   let cards = JSON.parse(localStorage.getItem(KEY) || '[]');
-  let sets = null, worker = null, scanning = false, busy = false, page = 0, sortBy = 'name', sortDir = 1;
+  let sets = null, workers = null, scanning = false, busy = false, page = 0, sortBy = 'name', sortDir = 1;
 
   const status = t => { $('#status').textContent = t; };
   const el = (tag, text) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; return e; };
@@ -164,12 +164,15 @@
     footer: { x: .05, y: .9, w: .9, h: .08 }
   };
 
-  async function getWorker() {
-    if (!worker) {
+  // Dos lectores a la vez: el código y el nombre se leen en paralelo
+  function getWorkers() {
+    if (!workers) {
       const base = new URL('vendor/', location.href).href;
-      worker = await Tesseract.createWorker('eng', 1, { workerPath: base + 'worker.min.js', corePath: base + 'core', langPath: base.slice(0, -1) });
+      const make = () => Tesseract.createWorker('eng', 1, { workerPath: base + 'worker.min.js', corePath: base + 'core', langPath: base.slice(0, -1) });
+      workers = make().then(async first => [first, await make().catch(() => first)].map(w => ({ w, turn: Promise.resolve(), load: 0 })));
+      workers.catch(() => { workers = null; });
     }
-    return worker;
+    return workers;
   }
 
   function toCanvas(z) {
@@ -179,34 +182,58 @@
     return c;
   }
 
-  const TITLES = [['titleNew', 'bw'], ['title', 'bw'], ['titleOld', 'light'], ['titleNew', 'gray'], ['titleOld', 'dark'], ['title', 'gray']];
+  const TITLES = [['titleNew', 'bw'], ['titleOld', 'light'], ['title', 'bw'], ['titleNew', 'gray'], ['titleOld', 'dark'], ['title', 'gray']];
 
-  async function read(shot, quad, name, mode) {
-    const w = await getWorker();
-    await w.setParameters({ tessedit_pageseg_mode: name.startsWith('title') ? '7' : '6' });
-    const width = { code: 800, footer: 1400 }[name] || 900;
-    return (await w.recognize(toCanvas(zone(shot, quad, ZONES[name], width, mode)))).data.text.trim();
+  async function recognize(shot, quad, name, mode) {
+    const list = await getWorkers(), slot = list.reduce((a, b) => b.load < a.load ? b : a);
+    slot.load++;
+    const run = slot.turn.then(async () => {
+      await slot.w.setParameters({ tessedit_pageseg_mode: name.startsWith('title') ? '7' : '6' });
+      const { data } = await slot.w.recognize(toCanvas(zone(shot, quad, ZONES[name], { code: 800, footer: 1400 }[name] || 900, mode)));
+      return { text: data.text.trim(), sure: data.confidence };
+    });
+    slot.turn = run.catch(() => {});
+    try { return await run; } finally { slot.load--; }
   }
+  const read = async (...args) => (await recognize(...args)).text;
 
   // Foto de la parte visible del vídeo, con la guía en sus mismos píxeles
-  const full = document.createElement('canvas'), small = document.createElement('canvas');
-  function capture() {
+  const small = document.createElement('canvas');
+  let full = document.createElement('canvas'), spare = document.createElement('canvas');
+
+  // Nitidez: cuánto cambia el brillo entre píxeles vecinos en el centro
+  function sharpness(c) {
+    const n = 260, d = c.getContext('2d', { willReadFrequently: true }).getImageData((c.width - n) / 2, (c.height - n) / 2, n, n).data;
+    let sum = 0;
+    for (let y = 1; y < n - 1; y += 2) for (let x = 1; x < n - 1; x++) {
+      const i = (y * n + x) * 4 + 1;
+      sum += (4 * d[i] - d[i - 4] - d[i + 4] - d[i - n * 4] - d[i + n * 4]) ** 2;
+    }
+    return sum;
+  }
+
+  async function capture() {
     const v = video.getBoundingClientRect(), f = $('#frame').getBoundingClientRect();
     const k = Math.max(v.width / video.videoWidth, v.height / video.videoHeight);
     const sw = v.width / k, sh = v.height / k, sx = (video.videoWidth - sw) / 2, sy = (video.videoHeight - sh) / 2;
     const scale = Math.min(1, 1500 / sw);
-    full.width = Math.round(sw * scale); full.height = Math.round(sh * scale);
     small.width = 360; small.height = Math.round(360 * sh / sw);
-    const grab = c => {
-      const g = c.getContext('2d', { willReadFrequently: true });
-      g.drawImage(video, sx, sy, sw, sh, 0, 0, c.width, c.height);
-      return g.getImageData(0, 0, c.width, c.height);
-    };
-    const shot = grab(full), mini = grab(small);
+    let best = -1;
+    for (let i = 0; i < 3; i++) {
+      if (i) await wait(45);
+      spare.width = Math.round(sw * scale); spare.height = Math.round(sh * scale);
+      spare.getContext('2d', { willReadFrequently: true }).drawImage(video, sx, sy, sw, sh, 0, 0, spare.width, spare.height);
+      const now = sharpness(spare);
+      if (now > best) { best = now; [full, spare] = [spare, full]; }
+    }
+    const g2 = small.getContext('2d', { willReadFrequently: true });
+    g2.imageSmoothingQuality = 'high'; g2.drawImage(full, 0, 0, small.width, small.height);
+    const shot = full.getContext('2d').getImageData(0, 0, full.width, full.height), mini = g2.getImageData(0, 0, small.width, small.height);
     const rect = W => { const r = W / v.width; return { x: (f.left - v.left) * r, y: (f.top - v.top) * r, w: f.width * r, h: f.height * r }; };
-    const quads = findCard(mini, rect(small.width)).map(q => q.map(([x, y]) => [(x + .5) * full.width / small.width, (y + .5) * full.height / small.height]));
+    const found = findCard(mini, rect(small.width)), inner = !!found.length && isInner(mini, found[0]);
+    const quads = found.map(q => q.map(([x, y]) => [(x + .5) * full.width / small.width, (y + .5) * full.height / small.height]));
     const g = rect(full.width);
-    return { shot, quads, guide: [[g.x, g.y], [g.x + g.w, g.y], [g.x + g.w, g.y + g.h], [g.x, g.y + g.h]] };
+    return { shot, quads, inner, guide: [[g.x, g.y], [g.x + g.w, g.y], [g.x + g.w, g.y + g.h], [g.x, g.y + g.h]] };
   }
 
   function outline(quad, ok) {
@@ -303,36 +330,45 @@
     return [...list].sort((a, b) => score(b) - score(a));
   }
 
-  let attempt = 0, mismatch = null, force = false;
+  let attempt = 0, mismatch = null, force = false, upside = false;
+  let votes = new Map(); // nombres dudosos ya leídos en esta carta
+  const restart = () => { attempt = 0; mismatch = null; votes = new Map(); };
   let added = null; // imagen de la última carta resuelta; hasta que cambie no se cuenta otra
 
   function done(card, before, quad) {
     add(card); beep(880); outline(quad, true);
-    added = before; attempt = 0; mismatch = null;
+    added = before; restart();
     status('✓ Añadida. Pon la siguiente carta.');
   }
 
   function ask(list, before, text) {
-    beep(440); added = before; attempt = 0; mismatch = null;
+    beep(440); added = before; restart();
     showResults(list, true); status(text);
   }
 
+  const tidy = text => text.replace(/[^\p{L}\p{N}',\- ]+/gu, ' ').trim().replace(/^(\S\s+)+/, '').replace(/(\s+\S{1,2})+$/, '').trim();
+
   // Identifica por el nombre y, si puede, la edición por el pie de la carta. Devuelve si quedó resuelta.
-  let variant = 0;
-  async function byTitle(shot, quad, before) {
-    const title = (await read(shot, quad, ...TITLES[variant++ % TITLES.length]))
-      .replace(/[^\p{L}\p{N}',\- ]+/gu, ' ').trim().replace(/^(\S{1}\s+)+/, '').replace(/(\s+\S{1,2})+$/, '').trim();
-    if (normalize(title).replace(/ /g, '').length < 4) return false;
+  async function byTitle({ text: raw, sure }, shot, quad, before) {
+    const title = tidy(raw), size = normalize(title).replace(/ /g, '').length;
+    if (size < 4 || sure < 45) return false;
     status('Leyendo: ' + title);
     const list = await printsOf(title);
     if (!list.length) return false;
+    // Un nombre corto o poco claro debe salir en dos lecturas distintas
+    const name = list[0].name, count = (votes.get(name) || 0) + 1;
+    votes.set(name, count);
+    const score = nameScore(title, list[0]), clear = size >= 7 ? score >= .85 : size >= 5 && score > .98 && sure >= 85;
+    if (count < 2 && !clear) return false;
     force = false;
     if (list.length === 1) { done(list[0], before, quad); return true; }
     // Desde 1998 muchas cartas llevan «número/total» al pie: basta para saber la edición
     let text = '', exact = [];
-    for (const mode of ['dark', 'gray', 'bw', 'light']) {
-      text += await read(shot, quad, 'footer', mode) + '\n';
-      exact = list.filter(c => new RegExp(`(^|\\D)0*${c.collector_number.replace(/\W/g, '')}\\s*[/71]\\s*\\d{3}(\\D|$)`, 'm').test(text));
+    for (const modes of [['dark', 'gray'], ['bw', 'light']]) {
+      text += (await Promise.all(modes.map(m => read(shot, quad, 'footer', m)))).join('\n') + '\n';
+      const hit = parseCollector(text, await loadSets());
+      exact = list.filter(c => hit ? c.set === hit.set && c.lang === hit.lang :
+        new RegExp(`(^|\\D)0*${c.collector_number.replace(/\W/g, '')}\\s*[/71]\\s*\\d{3}(\\D|$)`, 'm').test(text));
       if (exact.length === 1) { done(exact[0], before, quad); return true; }
     }
     const year = Math.max(0, ...[...text.matchAll(/(?:19|20)\d\d/g)].map(m => +m[0]).filter(y => y >= 1993 && y <= new Date().getFullYear()));
@@ -340,26 +376,40 @@
     return true;
   }
 
+  // Qué recorte y qué contraste prueba cada intento
+  function plan(quads, guide, inner) {
+    const turn = q => [q[2], q[3], q[0], q[1]], q = quads[0] || guide;
+    const steps = [[q, 'bw'], [q, 'gray'], [turn(q), 'bw'], [quads[1] || q, 'bw'], [outset(q, 3), 'bw'], [q, 'light'], [turn(q), 'gray'], [outset(q, 7), 'gray'], [quads[2] || guide, 'bw'], [turn(outset(q, 3)), 'bw'], [guide, 'gray']];
+    const near = outset(q, 3), low = outset(q, 7);
+    const dark = [[near, 'bw'], [low, 'bw'], [turn(near), 'bw'], [near, 'gray'], [low, 'gray'], [q, 'bw'], [turn(low), 'gray'], [near, 'light'], [q, 'gray'], [turn(near), 'gray'], [guide, 'gray']];
+    const [quad, mode] = (inner ? dark : steps)[attempt % steps.length];
+    return { quad: upside ? turn(quad) : quad, mode, turned: [2, 6, 9].includes(attempt % steps.length) };
+  }
+
   async function scanOnce() {
     const before = snapshot();
     if (added) { if (difference(added, before) > 18) { added = null; outline(null); } else if (!force) return; }
-    const { shot, quads, guide } = capture();
-    // Cada intento prueba otra opción de recorte y de contraste
-    const options = [...quads, guide], quad = options[attempt % 2 ? (attempt >> 1) % options.length : 0], mode = attempt % 2 ? 'gray' : 'bw';
-    outline(quads[0]);
-    const hit = parseCollector(await read(shot, quad, 'code', mode), await loadSets());
-    const card = hit && await byCode(hit.set, hit.number, hit.lang);
+    const { shot, quads, guide, inner } = await capture(), { quad, mode, turned } = plan(quads, guide, inner);
+    outline(inner ? outset(quads[0], 3) : quads[0]);
+    const sets = await loadSets();
+    const [code, title] = await Promise.all([read(shot, quad, 'code', mode), recognize(shot, quad, ...TITLES[(attempt >> (turned ? 2 : 0)) % TITLES.length])]);
+    const solved = card => { if (turned) upside = !upside; done(card, before, quad); };
+    const hit = parseCollector(code, sets), card = hit && await byCode(hit.set, hit.number, hit.lang);
     if (card) {
-      if (unreadable(card)) return done(card, before, quad);
-      for (const m of ['gray', 'bw', 'light']) if (nameScore(await read(shot, quad, m === 'light' ? 'titleOld' : 'title', m), card) >= .4) return done(card, before, quad);
+      if (unreadable(card) || nameScore(tidy(title.text), card) >= .5) return solved(card);
+      for (const m of ['gray', 'bw', 'light']) if (nameScore(await read(shot, quad, m === 'light' ? 'titleOld' : 'title', m), card) >= .4) return solved(card);
       mismatch = card;
     }
     attempt++;
-    if ((attempt > 2 && quads.length) || force) {
-      for (let i = 0; i < 2; i++) if (await byTitle(shot, quad, before)) return;
+    if ((attempt > 1 && quads.length) || force) {
+      const more = await recognize(shot, quad, ...TITLES[(attempt + 1) % TITLES.length]);
+      for (const t of [title, more].sort((a, b) => b.sure - a.sure)) {
+        if (await byTitle(t, shot, quad, before)) { if (turned) upside = !upside; return; }
+      }
     }
-    if (mismatch && attempt > 7) return ask([mismatch], before, 'No estoy seguro de esta. ¿Es la correcta?');
-    status(!quads.length ? 'Acerca una carta al marco.' : attempt > 8 ? 'No consigo leerla. Evita reflejos o acércala un poco.' : 'Leyendo la carta…');
+    if (mismatch && attempt > 9) return ask([mismatch], before, 'No estoy seguro de esta. ¿Es la correcta?');
+    if (attempt % 6 === 0) refocus();
+    status(!quads.length ? 'Pon una carta dentro del marco.' : attempt > 8 ? 'No consigo leerla. Toca la carta para enfocar, evita reflejos o usa la luz.' : 'Leyendo la carta…');
   }
 
   async function tick() {
@@ -373,6 +423,79 @@
     setTimeout(tick, 120);
   }
 
+  // Ajustes de la cámara. Se envían todos juntos porque cada envío sustituye al anterior.
+  let track = null, can = {}, tune = {}, focusTimer = 0;
+  const applyTune = extra => track?.applyConstraints({ advanced: [{ ...tune, ...extra }] }).catch(() => {});
+
+  // Vuelve a enfocar, en el punto indicado (0-1 dentro del vídeo) si el móvil lo admite
+  async function refocus(point) {
+    const modes = can.focusMode || [];
+    if (!modes.length) return;
+    const where = point && 'pointsOfInterest' in navigator.mediaDevices.getSupportedConstraints() ? { pointsOfInterest: [point] } : {};
+    clearTimeout(focusTimer);
+    if (modes.includes('single-shot')) await applyTune({ focusMode: 'single-shot', ...where });
+    else if (modes.includes('manual') && modes.includes('continuous')) await applyTune({ focusMode: 'manual' });
+    focusTimer = setTimeout(() => applyTune(), modes.includes('single-shot') ? 2500 : 100);
+  }
+
+  $('#camera').onclick = e => {
+    if (!scanning) return;
+    const v = video.getBoundingClientRect(), k = Math.max(v.width / video.videoWidth, v.height / video.videoHeight);
+    refocus({
+      x: ((e.clientX - v.left) / k + (video.videoWidth - v.width / k) / 2) / video.videoWidth,
+      y: ((e.clientY - v.top) / k + (video.videoHeight - v.height / k) / 2) / video.videoHeight
+    });
+    const mark = $('#focus');
+    mark.style.left = e.clientX - v.left + 'px'; mark.style.top = e.clientY - v.top + 'px';
+    mark.classList.remove('on'); void mark.offsetWidth; mark.classList.add('on');
+  };
+
+  const CAMERA = 'mtg-camara', ZOOM = 'mtg-zoom';
+  const open = id => navigator.mediaDevices.getUserMedia({ video: { ...(id ? { deviceId: { exact: id } } : { facingMode: 'environment' }), width: { ideal: 2560 }, height: { ideal: 1920 } } });
+  const stop = () => video.srcObject?.getTracks().forEach(t => t.stop());
+  const backCameras = async () => (await navigator.mediaDevices.enumerateDevices?.() || []).filter(d => d.kind === 'videoinput' && !/front|frontal|user/i.test(d.label));
+
+  async function openCamera(id) {
+    stop();
+    let stream = await open(id).catch(e => { if (id) return open(); throw e; });
+    if (!id) {
+      // Android puede dar el gran angular, que no enfoca de cerca: la principal es la 0
+      const main = (await backCameras()).find(d => /camera2? 0,.*back/i.test(d.label));
+      if (main && main.deviceId !== stream.getVideoTracks()[0].getSettings().deviceId) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = await open(main.deviceId).catch(() => open());
+      }
+    }
+    video.srcObject = stream;
+    await video.play();
+    track = stream.getVideoTracks()[0]; can = track.getCapabilities?.() || {}; tune = {};
+    if (can.focusMode?.includes('continuous')) tune.focusMode = 'continuous';
+    if (can.exposureMode?.includes('continuous')) tune.exposureMode = 'continuous';
+    // Con algo de zoom el móvil queda más lejos de la carta, donde la lente sí enfoca
+    const zoom = $('#zoom'), hasZoom = can.zoom?.max > can.zoom?.min;
+    $('#zoomBox').hidden = !hasZoom;
+    if (hasZoom) {
+      zoom.min = Math.max(1, can.zoom.min); zoom.max = Math.min(4, can.zoom.max); zoom.step = .1;
+      zoom.value = localStorage.getItem(ZOOM) || 1.5;
+      tune.zoom = +zoom.value;
+    }
+    $('#torch').hidden = !can.torch;
+    $('#lens').hidden = (await backCameras()).length < 2;
+    await applyTune();
+  }
+
+  $('#zoom').oninput = () => { tune.zoom = +$('#zoom').value; localStorage.setItem(ZOOM, tune.zoom); applyTune(); };
+  $('#torch').onclick = () => { tune.torch = !tune.torch; applyTune(); };
+  $('#lens').onclick = async () => {
+    $('#lens').disabled = true;
+    try {
+      const list = await backCameras(), now = list.findIndex(d => d.deviceId === track.getSettings().deviceId);
+      const next = list[(now + 1) % list.length].deviceId;
+      await openCamera(next); localStorage.setItem(CAMERA, next); restart();
+    } catch (e) { status('No se pudo cambiar de cámara: ' + e.message); }
+    $('#lens').disabled = false;
+  };
+
   let lock = null;
   const keepAwake = async () => { try { lock = await navigator.wakeLock?.request('screen'); } catch { /* no disponible */ } };
   document.addEventListener('visibilitychange', () => { if (scanning && !document.hidden) keepAwake(); });
@@ -380,7 +503,7 @@
   $('#start').onclick = async () => {
     if (scanning) {
       scanning = false;
-      video.srcObject.getTracks().forEach(t => t.stop());
+      stop(); clearTimeout(focusTimer); $('#lens').hidden = $('#zoomBox').hidden = true;
       lock?.release().catch(() => {}); outline(null);
       $('#start').textContent = 'Iniciar cámara'; $('#byName').disabled = true; $('#torch').hidden = true;
       return status('Cámara parada.');
@@ -390,21 +513,15 @@
       const Audio = window.AudioContext || window.webkitAudioContext;
       audio = audio || (Audio && new Audio()); audio?.resume();
       status('Preparando…');
-      video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 2560 }, height: { ideal: 1920 } } });
-      await video.play();
-      await getWorker();
-      const track = video.srcObject.getVideoTracks()[0], can = track.getCapabilities?.() || {};
-      if (can.focusMode?.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
-      let light = false;
-      $('#torch').hidden = !can.torch;
-      $('#torch').onclick = () => track.applyConstraints({ advanced: [{ torch: light = !light }] });
-      scanning = true; added = null; attempt = 0; mismatch = null;
+      await openCamera(localStorage.getItem(CAMERA));
+      await getWorkers();
+      scanning = true; added = null; restart();
       keepAwake();
       $('#start').textContent = 'Parar cámara'; $('#byName').disabled = false;
       status('Pon una carta dentro del marco.');
       tick();
     } catch (e) {
-      video.srcObject?.getTracks().forEach(t => t.stop());
+      stop();
       status('No se pudo iniciar la cámara: ' + e.message);
     }
     $('#start').disabled = false;

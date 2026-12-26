@@ -49,12 +49,26 @@
   };
   const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
+  // Iguala el contraste (poca luz) y suaviza el ruido
+  function clean({ data, width: W, height: H }) {
+    const hist = new Array(256).fill(0), out = new Uint8ClampedArray(data.length);
+    for (let i = 0; i < data.length; i += 4) hist[Math.max(data[i], data[i + 1], data[i + 2])]++;
+    let hi = 255, acc = 0; while (hi > 40 && (acc += hist[hi]) < W * H * .02) hi--;
+    const gain = Math.min(5, Math.max(1, 215 / hi));
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) for (let c = 0; c < 3; c++) {
+      let sum = 0, n = 0;
+      for (let b = Math.max(0, y - 1); b <= Math.min(H - 1, y + 1); b++) for (let a = Math.max(0, x - 1); a <= Math.min(W - 1, x + 1); a++) { sum += data[(b * W + a) * 4 + c]; n++; }
+      out[(y * W + x) * 4 + c] = sum / n * gain;
+    }
+    return { data: out, width: W, height: H };
+  }
+
   // img: {data, width, height} reducida; frame: {x, y, w, h} guía en esos píxeles.
   // Devuelve hasta `max` cuadriláteros [↖, ↗, ↘, ↙], de más a menos probable.
   function findCard(img, frame, max = 3) {
-    const { data, width: W, height: H } = img;
+    const { data, width: W, height: H } = clean(img);
     const px = (x, y, ch) => data[(Math.min(H - 1, Math.max(0, y)) * W + Math.min(W - 1, Math.max(0, x))) * 4 + ch];
-    const { x, y, w, h } = frame, inX = w * .17, inY = h * .13;
+    const { x, y, w, h } = frame, inX = w * .3, inY = h * .27;
     const qx = [x + w * .15, x + w * .85], qy = [y + h * .12, y + h * .88];
     const flip = (l, size) => ({ ...l, c: size - 1 - l.c, slope: -l.slope });
     const left = sideLines((p, q, c) => px(p, q, c), 2, Math.round(x + inX), ...qy);
@@ -146,6 +160,28 @@
     return { data: out, width, height };
   }
 
-  const api = { findCard, zone, unitTo };
+  // Sobre fondo oscuro el borde negro no se distingue y se detecta el marco interior: aquí se amplía (en mm)
+  function outset(quad, bottom) {
+    const map = unitTo(quad), x = 3 / 57, H = 85 - bottom, t = 3 / H, b = bottom / H;
+    return [map(-x, -t), map(1 + x, -t), map(1 + x, 1 + b), map(-x, 1 + b)];
+  }
+
+  // ¿Es el marco interior? Entonces hay negro justo por fuera y color justo por dentro
+  function isInner(img, quad) {
+    const { data, width: W, height: H } = clean(img), map = unitTo(quad);
+    const light = (u, v) => {
+      const [x, y] = map(u, v).map(Math.round), k = (Math.min(H - 1, Math.max(0, y)) * W + Math.min(W - 1, Math.max(0, x))) * 4;
+      return Math.max(data[k], data[k + 1], data[k + 2]);
+    };
+    let sides = 0;
+    for (const at of [(t, d) => [t, -d], (t, d) => [t, 1 + d], (t, d) => [-d, t], (t, d) => [1 + d, t]]) {
+      const mid = d => { const v = []; for (let t = .1; t < .92; t += .04) v.push(light(...at(t, d))); return v.sort((a, b) => a - b)[v.length >> 1]; };
+      const out = mid(.022);
+      if (out < 75 && mid(-.02) > out + 25) sides++;
+    }
+    return sides >= 3;
+  }
+
+  const api = { findCard, zone, unitTo, outset, isInner };
   if (typeof module !== 'undefined') module.exports = api; else root.Detect = api;
 })(this);

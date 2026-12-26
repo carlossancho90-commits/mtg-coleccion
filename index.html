@@ -20,6 +20,7 @@
     <video playsinline muted></video>
     <div id="frame"></div>
     <svg id="outline"><polygon points=""/></svg>
+    <div id="focus"></div>
   </div>
   <p id="status" role="status">Pulsa «Iniciar cámara».</p>
   <div class="row"><button id="skip" hidden>Omitir esta carta</button></div>
@@ -29,6 +30,8 @@
     <button id="start" class="primary">Iniciar cámara</button>
     <button id="byName" disabled>Leer por nombre</button>
     <button id="torch" hidden>Luz</button>
+    <button id="lens" hidden>Cambiar cámara</button>
+    <label id="zoomBox" hidden>Zoom <input type="range" id="zoom"></label>
     <label><input type="checkbox" id="foil"> Foil</label>
     <label><input type="checkbox" id="sound" checked> Sonido</label>
   </div>

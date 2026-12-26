@@ -26,6 +26,7 @@ Para identificar cartas hace falta conexión; la tabla se puede consultar sin el
 - **Cartas desde 2015 aprox.**: se añaden solas por su código de edición, número e idioma.
 - **Cartas antiguas**: se leen por el nombre. Si hay varias ediciones posibles, toca la tuya (la más parecida sale primero)
   u «Omitir esta carta».
+- **Enfoque (Android)**: toca la carta para enfocar. Si se ve borrosa, aleja el móvil y sube el zoom; con «Cambiar cámara» eliges otra lente.
 - **Manual**: `m21 123` o el nombre.
 - Marca **Foil** antes de escanear las brillantes.
 - Para añadir otra copia igual, retira la carta y vuelve a ponerla, o pulsa **+1**.
