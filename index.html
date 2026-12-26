@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mi colección de Magic</title>
+<link rel="stylesheet" href="style.css">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="theme-color" content="#7a4fd0">
+</head>
+<body>
+<nav>
+  <button data-tab="scan" class="active">Escanear</button>
+  <button data-tab="list">Colección (<span id="total">0</span>)</button>
+</nav>
+
+<section id="scan">
+  <div id="camera">
+    <video playsinline muted></video>
+    <div id="frame"><div class="zone title">nombre</div><div class="zone code">código</div></div>
+  </div>
+  <p id="status" role="status">Pulsa «Iniciar cámara».</p>
+  <div class="row">
+    <button id="start" class="primary">Iniciar cámara</button>
+    <button id="byName" disabled>Leer nombre</button>
+    <button id="torch" hidden>Luz</button>
+    <label><input type="checkbox" id="foil"> Foil</label>
+  </div>
+  <div id="last"></div>
+  <form id="manual" class="row">
+    <input id="query" placeholder="Nombre, o edición y número (m21 123)" autocomplete="off">
+    <button>Buscar</button>
+  </form>
+  <input id="narrow" placeholder="Filtrar resultados: edición o idioma (p. ej. «mirage es»)" hidden>
+  <ul id="results"></ul>
+</section>
+
+<section id="list" hidden>
+  <div class="row">
+    <input id="search" placeholder="Buscar nombre o tipo">
+    <select id="fColor"><option value="">Color</option></select>
+    <select id="fType"><option value="">Tipo</option></select>
+    <select id="fSet"><option value="">Edición</option></select>
+  </div>
+  <p id="count"></p>
+  <div class="scroll"><table>
+    <thead><tr><th data-sort="qty">Cant.</th><th data-sort="name">Nombre</th><th data-sort="set">Edición</th><th data-sort="number">N.º</th><th data-sort="lang">Idioma</th><th data-sort="color">Color</th><th data-sort="type">Tipo</th><th data-sort="cmc">Coste</th></tr></thead>
+    <tbody></tbody>
+  </table></div>
+  <div class="row"><button id="prev">‹ Anterior</button><span id="page"></span><button id="next">Siguiente ›</button></div>
+  <div class="row">
+    <button id="csv">Exportar CSV</button>
+    <button id="backup">Guardar copia</button>
+    <label class="button">Restaurar copia<input type="file" id="restore" accept=".json" hidden></label>
+  </div>
+</section>
+
+<script src="vendor/tesseract.min.js"></script>
+<script src="parse.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

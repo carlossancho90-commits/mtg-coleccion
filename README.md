@@ -1,1 +1,36 @@
-# mtg-coleccion
+# Mi colección de Magic
+
+Web para escanear cartas con el móvil y guardarlas en una tabla.
+
+## Publicarla (necesario: la cámara solo funciona con HTTPS)
+
+Sube esta carpeta tal cual a cualquier alojamiento estático (GitHub Pages, Netlify, Cloudflare Pages)
+y abre la dirección en el móvil. No hay servidor ni compilación.
+
+Para probarla en el ordenador: `python3 -m http.server` y abre http://localhost:8000.
+
+## Instalarla en el móvil o la tablet
+
+Abre la dirección publicada y:
+
+- **Android (Chrome):** menú ⋮ → «Instalar aplicación» o «Añadir a pantalla de inicio».
+- **iPhone / iPad (Safari):** botón Compartir → «Añadir a pantalla de inicio».
+
+Instala primero y escanea desde el icono: en iPhone y iPad la app instalada guarda sus datos aparte de Safari.
+Para identificar cartas hace falta conexión; la tabla se puede consultar sin ella.
+
+## Uso
+
+- **Cartas desde 2015 aprox.**: encaja la carta en el marco; se lee el código de edición, número e idioma.
+- **Cartas antiguas**: «Leer nombre» y elige la edición, o escribe el nombre.
+- **Manual**: `m21 123` o el nombre.
+- Marca **Foil** antes de escanear las brillantes.
+- Para añadir otra copia igual, retira la carta y vuelve a ponerla, o pulsa **+1**.
+
+## Tus datos
+
+Se guardan solo en el navegador del móvil. **Usa «Guardar copia» a menudo**: borrar los datos
+del navegador borra la colección.
+
+Datos de cartas de [Scryfall](https://scryfall.com). OCR con [Tesseract.js](https://github.com/naptha/tesseract.js).
+Proyecto no afiliado a Wizards of the Coast.
