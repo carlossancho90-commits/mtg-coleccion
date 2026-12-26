@@ -69,6 +69,22 @@
     <button id="backup">Guardar copia</button>
     <label class="button">Restaurar copia<input type="file" id="restore" accept=".json" hidden></label>
   </div>
+  <details id="cloud">
+    <summary>☁ Guardar en la nube: <span id="cloudState">sin conectar</span></summary>
+    <div id="cloudOn" hidden>
+      <div class="row" id="cloudClash" hidden>
+        <button id="useCloud">Quedarme con la de la nube</button><button id="useLocal">Quedarme con la de este dispositivo</button>
+      </div>
+      <div class="row"><button id="cloudNow">Sincronizar ahora</button><button id="cloudOff">Desconectar</button></div>
+    </div>
+    <form id="cloudForm">
+      <p>Guarda tu colección en un repositorio <b>privado</b> de tu GitHub.</p>
+      <label>Repositorio <input id="cloudRepo" autocomplete="off" autocapitalize="none" required></label>
+      <label>Clave de acceso <input id="cloudKey" type="password" autocomplete="off" required></label>
+      <button class="primary">Conectar</button>
+      <p><small><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Crear la clave en GitHub</a>: solo para ese repositorio y con el permiso «Contents: Read and write». Se queda en este dispositivo; no se la envíes a nadie.</small></p>
+    </form>
+  </details>
 </section>
 
 <section id="decks" hidden>
@@ -87,6 +103,7 @@
 <script src="parse.js"></script>
 <script src="detect.js"></script>
 <script src="names.js"></script>
+<script src="cloud.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

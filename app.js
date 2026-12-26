@@ -8,6 +8,7 @@
   const TYPES = { Creature: 'Criatura', Instant: 'Instantáneo', Sorcery: 'Conjuro', Artifact: 'Artefacto', Enchantment: 'Encantamiento', Planeswalker: 'Planeswalker', Land: 'Tierra', Battle: 'Batalla' };
   const PAGE = 100;
 
+  let cloud = null;
   let cards = JSON.parse(localStorage.getItem(KEY) || '[]');
   let decks = JSON.parse(localStorage.getItem(DECKS) || '[]'); // [{ id, name, commander }]; cada carta guarda sus copias en c.decks = { id: n }
   let sets = null, workers = null, names = null, scanning = false, busy = false, page = 0, sortBy = 'name', sortDir = 1;
@@ -19,7 +20,7 @@
   function save() {
     try { localStorage.setItem(DECKS, JSON.stringify(decks)); localStorage.setItem(KEY, JSON.stringify(cards)); }
     catch { alert('No queda espacio en el navegador. Guarda una copia ahora.'); }
-    deckSelects(); deckBar();
+    deckSelects(); deckBar(); cloud?.changed();
     $('#total').textContent = cards.reduce((n, c) => n + c.qty, 0);
   }
 
@@ -993,22 +994,34 @@
     const rows = cards.map(c => Object.keys(cols).map(k => csvCell(k === 'decks' ? deckNames(c).join(', ') : k === 'foil' ? (c.foil ? 'sí' : 'no') : c[k])).join(';'));
     download('coleccion-magic.csv', '\ufeff' + [Object.values(cols).join(';'), ...rows].join('\r\n'), 'text/csv');
   };
-  $('#backup').onclick = () => download('coleccion-magic.json', JSON.stringify({ cards, decks }), 'application/json');
+  $('#backup').onclick = () => download('coleccion-magic.json', backupText(), 'application/json');
+  // Una carta por línea: así se ve qué cambia entre una copia y otra
+  const backupText = () => `{"cards":[\n${cards.map(c => JSON.stringify(c)).join(',\n')}\n],"decks":[\n${decks.map(d => JSON.stringify(d)).join(',\n')}\n]}`;
+
+  // Comprueba una copia y devuelve sus datos. Las antiguas son solo la lista de cartas, sin barajas.
+  function parseBackup(text) {
+    const file = JSON.parse(text), data = Array.isArray(file) ? file : file?.cards, saved = file?.decks || [];
+    if (!Array.isArray(saved) || !saved.every(d => d && typeof d.id === 'string' && typeof d.name === 'string')) throw new Error('formato no válido');
+    if (!Array.isArray(data) || !data.every(c => c && typeof c.id === 'string' && typeof c.name === 'string' && Number.isInteger(c.qty) && c.qty > 0)) throw new Error('formato no válido');
+    for (const c of data) {
+      if (!c.decks) continue;
+      c.decks = Object.fromEntries(Object.entries(c.decks).filter(([id, n]) => saved.some(d => d.id === id) && Number.isInteger(n) && n > 0));
+      if (inDecks(c) > c.qty) c.decks = {};
+    }
+    return { cards: data, decks: saved };
+  }
+
+  function replaceAll(copy) {
+    const active = $('#target').value;
+    ({ cards, decks } = copy);
+    save(); $('#target').value = active; if ($('#target').selectedIndex < 0) $('#target').value = LOOSE;
+    showLast(null); deckBar(); render(); renderDecks();
+  }
+
   $('#restore').onchange = async e => {
     try {
-      const file = JSON.parse(await e.target.files[0].text());
-      // Las copias antiguas son solo la lista de cartas, sin barajas
-      const data = Array.isArray(file) ? file : file?.cards, saved = file?.decks || [];
-      if (!Array.isArray(saved) || !saved.every(d => d && typeof d.id === 'string' && typeof d.name === 'string')) throw new Error('formato no válido');
-      if (!Array.isArray(data) || !data.every(c => c && typeof c.id === 'string' && typeof c.name === 'string' && Number.isInteger(c.qty) && c.qty > 0)) throw new Error('formato no válido');
-      if (confirm(`Se sustituirá la colección actual por la copia (${data.length} entradas). ¿Continuar?`)) {
-        cards = data; decks = saved;
-        for (const c of cards) {
-          c.decks = Object.fromEntries(Object.entries(c.decks || {}).filter(([id, n]) => decks.some(d => d.id === id) && Number.isInteger(n) && n > 0));
-          if (inDecks(c) > c.qty) c.decks = {};
-        }
-        save(); render();
-      }
+      const copy = parseBackup(await e.target.files[0].text());
+      if (confirm(`Se sustituirá la colección actual por la copia (${copy.cards.length} entradas). ¿Continuar?`)) replaceAll(copy);
     } catch (err) { alert('No se pudo restaurar: ' + err.message); }
     e.target.value = '';
   };
@@ -1023,4 +1036,5 @@
   $('#target').value = localStorage.getItem(TARGET) || LOOSE;
   if ($('#target').selectedIndex < 0) $('#target').value = LOOSE;
   deckBar();
+  cloud = Cloud.start({ text: backupText, empty: () => !cards.length && !decks.length, load: text => replaceAll(parseBackup(text)) });
 })();

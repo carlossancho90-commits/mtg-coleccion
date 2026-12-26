@@ -58,3 +58,6 @@ dialog .line input { width: 80px; }
 #deckState:empty { display: none; }
 #deckState.warn { background: #b45309; }
 #endDeck { width: 100%; }
+#cloud { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-top: 12px; }
+#cloud label { display: block; margin: 8px 0; }
+#cloud input { width: 100%; }

@@ -45,9 +45,16 @@ más nuevas que la lista hace falta conexión. Para actualizarla: `node tools/na
 - **Tierras básicas** anota las que no has escaneado: cuentan para el total de la baraja, no para la colección.
 - Eliminar una baraja no borra cartas: vuelven a «Sin baraja».
 
+## Guardar en la nube
+
+En **Colección → Guardar en la nube** la app puede guardar la colección en un repositorio privado de tu GitHub (`coleccion.json`),
+y compartirla entre el móvil y la tablet. Hace falta una clave *fine-grained* limitada a ese repositorio, con «Contents: Read and write».
+La clave se queda en el dispositivo y no entra en las copias. Si dos dispositivos cambian a la vez, la app pregunta con cuál quedarse;
+la otra versión sigue en el historial del repositorio.
+
 ## Tus datos
 
-Se guardan solo en el navegador del móvil. **Usa «Guardar copia» a menudo**: borrar los datos
+Si no conectas la nube, se guardan solo en el navegador del móvil. **Usa «Guardar copia» a menudo**: borrar los datos
 del navegador borra la colección.
 
 Datos de cartas de [Scryfall](https://scryfall.com). OCR con [Tesseract.js](https://github.com/naptha/tesseract.js).
