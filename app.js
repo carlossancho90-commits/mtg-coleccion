@@ -1,6 +1,6 @@
 (() => {
   const { normalize, parseCollector, similarity, csvCell } = Parse;
-  const { findCard, zone, unitTo, outset, isInner } = Detect;
+  const { clean, findCard, zone, unitTo, outset, isInner } = Detect;
   const $ = s => document.querySelector(s);
   const API = 'https://api.scryfall.com';
   const KEY = 'mtg-coleccion-v1', DECKS = 'mtg-barajas-v1', TARGET = 'mtg-baraja-activa';
@@ -24,10 +24,17 @@
   }
 
   // --- Scryfall (con pausa entre peticiones, como piden sus normas) ---
+  const wait = ms => new Promise(r => setTimeout(r, ms));
   let queue = Promise.resolve();
   const seen = new Map(); // respuestas ya recibidas: repetir una lectura no repite la consulta
+  const flying = new Map();
   function get(path) {
     if (seen.has(path)) return Promise.resolve(seen.get(path));
+    if (!flying.has(path)) flying.set(path, request(path).finally(() => flying.delete(path)));
+    return flying.get(path);
+  }
+
+  function request(path) {
     const run = queue.then(async () => {
       const r = await fetch(API + path, { headers: { Accept: 'application/json' } });
       const remember = v => { if (seen.size > 300) seen.clear(); seen.set(path, v); return v; };
@@ -35,7 +42,7 @@
       if (!r.ok) throw new Error('Scryfall respondió ' + r.status);
       return remember(await r.json());
     });
-    queue = run.catch(() => {}).then(() => new Promise(res => setTimeout(res, 100)));
+    queue = queue.then(() => wait(100)); // salen espaciadas, sin esperar a que vuelva la anterior
     return run;
   }
 
@@ -49,10 +56,10 @@
     return (lang && await get(`${base}/${lang}`)) || get(base);
   }
 
-  async function find(expr) {
+  async function find(expr, pages = 6) {
     let res = await get('/cards/search?unique=prints&include_multilingual=true&order=released&q=' + encodeURIComponent(expr));
     const all = [...(res?.data || [])];
-    for (let i = 1; i < 6 && res?.has_more; i++) {
+    for (let i = 1; i < pages && res?.has_more; i++) {
       res = await get(res.next_page.slice(API.length));
       all.push(...(res?.data || []));
     }
@@ -267,10 +274,11 @@
     openTab('list');
   }
 
-  function add(card) {
+  // `guessed`: se sabe qué carta es, pero no de qué edición
+  function add(card, guessed) {
     const rec = toRecord(card, $('#foil').checked);
     let entry = cards.find(c => same(c, rec));
-    if (entry) entry.qty++; else cards.push(entry = rec);
+    if (entry) { entry.qty++; if (!guessed) delete entry.guess; } else { cards.push(entry = rec); if (guessed) entry.guess = true; }
     put(entry, target(), 1);
     const deck = decks.find(d => d.id === target());
     if (deck) placed(entry, card, deck);
@@ -348,21 +356,21 @@
 
   // --- Cámara y OCR ---
   const video = $('video');
-  const wait = ms => new Promise(r => setTimeout(r, ms));
   const ZONES = {
-    code: { x: .03, y: .915, w: .5, h: .07 },
+    code: { x: .035, y: .915, w: .4, h: .07 },
     title: { x: .055, y: .038, w: .7, h: .068 },
     titleNew: { x: .06, y: .048, w: .7, h: .057 }, // marco moderno
     titleOld: { x: .055, y: .045, w: .7, h: .048 }, // marco antiguo (hasta 2003)
-    footer: { x: .05, y: .9, w: .9, h: .08 }
+    footer: { x: .05, y: .93, w: .9, h: .05 }
   };
 
-  // Dos lectores a la vez: el código y el nombre se leen en paralelo
+  // Varios lectores a la vez: el código y el nombre se leen en paralelo
   function getWorkers() {
     if (!workers) {
       const base = new URL('vendor/', location.href).href;
       const make = () => Tesseract.createWorker('eng', 1, { workerPath: base + 'worker.min.js', corePath: base + 'core', langPath: base.slice(0, -1) });
-      workers = make().then(async first => [first, await make().catch(() => first)].map(w => ({ w, turn: Promise.resolve(), load: 0 })));
+      const extra = (navigator.hardwareConcurrency || 2) >= 4 ? 2 : 1;
+      workers = make().then(async first => [first, ...(await Promise.all(Array.from({ length: extra }, () => make().catch(() => null)))).filter(Boolean)].map(w => ({ w, turn: Promise.resolve(), load: 0 })));
       workers.catch(() => { workers = null; });
     }
     return workers;
@@ -377,12 +385,24 @@
 
   const TITLES = [['titleNew', 'bw'], ['titleOld', 'light'], ['title', 'bw'], ['titleNew', 'gray'], ['titleOld', 'dark'], ['title', 'gray']];
 
+  // Solo se leen de la foto los píxeles de la zona
+  function cut(shot, quad, name, mode) {
+    const z = ZONES[name], map = unitTo(quad), p = [map(z.x, z.y), map(z.x + z.w, z.y), map(z.x, z.y + z.h), map(z.x + z.w, z.y + z.h)];
+    const clamp = (v, max) => Math.min(max - 2, Math.max(0, Math.floor(v)));
+    const x0 = clamp(Math.min(...p.map(a => a[0])) - 2, shot.width), y0 = clamp(Math.min(...p.map(a => a[1])) - 2, shot.height);
+    const x1 = clamp(Math.max(...p.map(a => a[0])) + 3, shot.width) + 1, y1 = clamp(Math.max(...p.map(a => a[1])) + 3, shot.height) + 1;
+    const part = shot.getContext('2d').getImageData(x0, y0, Math.max(2, x1 - x0), Math.max(2, y1 - y0));
+    return zone(part, quad.map(([x, y]) => [x - x0, y - y0]), z, { code: 600, footer: 1200 }[name] || 640, mode);
+  }
+
   async function recognize(shot, quad, name, mode) {
+    const image = cut(shot, quad, name, mode);
+    if (!image) return { text: '', sure: 0 };
     const list = await getWorkers(), slot = list.reduce((a, b) => b.load < a.load ? b : a);
     slot.load++;
     const run = slot.turn.then(async () => {
       await slot.w.setParameters({ tessedit_pageseg_mode: name.startsWith('title') ? '7' : '6' });
-      const { data } = await slot.w.recognize(toCanvas(zone(shot, quad, ZONES[name], { code: 800, footer: 1400 }[name] || 900, mode)));
+      const { data } = await slot.w.recognize(toCanvas(image));
       return { text: data.text.trim(), sure: data.confidence };
     });
     slot.turn = run.catch(() => {});
@@ -405,23 +425,23 @@
     return sum;
   }
 
-  async function capture() {
+  async function capture(burst) {
     const v = video.getBoundingClientRect(), f = $('#frame').getBoundingClientRect();
     const k = Math.max(v.width / video.videoWidth, v.height / video.videoHeight);
     const sw = v.width / k, sh = v.height / k, sx = (video.videoWidth - sw) / 2, sy = (video.videoHeight - sh) / 2;
-    const scale = Math.min(1, 1500 / sw);
+    const scale = Math.min(1, 1300 / sw);
     small.width = 360; small.height = Math.round(360 * sh / sw);
     let best = -1;
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < (burst ? 3 : 1); i++) {
       if (i) await wait(45);
       spare.width = Math.round(sw * scale); spare.height = Math.round(sh * scale);
       spare.getContext('2d', { willReadFrequently: true }).drawImage(video, sx, sy, sw, sh, 0, 0, spare.width, spare.height);
-      const now = sharpness(spare);
+      const now = burst ? sharpness(spare) : 0;
       if (now > best) { best = now; [full, spare] = [spare, full]; }
     }
     const g2 = small.getContext('2d', { willReadFrequently: true });
     g2.imageSmoothingQuality = 'high'; g2.drawImage(full, 0, 0, small.width, small.height);
-    const shot = full.getContext('2d').getImageData(0, 0, full.width, full.height), mini = g2.getImageData(0, 0, small.width, small.height);
+    const shot = full, mini = clean(g2.getImageData(0, 0, small.width, small.height));
     const rect = W => { const r = W / v.width; return { x: (f.left - v.left) * r, y: (f.top - v.top) * r, w: f.width * r, h: f.height * r }; };
     const found = findCard(mini, rect(small.width)), inner = !!found.length && isInner(mini, found[0]);
     const quads = found.map(q => q.map(([x, y]) => [(x + .5) * full.width / small.width, (y + .5) * full.height / small.height]));
@@ -463,6 +483,8 @@
   const unreadable = c => ['ja', 'ko', 'ru', 'zhs', 'zht'].includes(c.lang);
 
   // Impresiones que llevan ese nombre impreso (el idioma sale del propio nombre)
+  let lastLang = 'en';
+  const exactEdition = () => $('#edition').checked;
   async function printsOf(title) {
     const best = every => {
       // Sin nombre impreso en Scryfall no se sabe qué pone la carta: solo vale para las inglesas
@@ -474,8 +496,11 @@
       const top = Math.max(0, ...scored.map(x => x.s));
       return top < .7 ? [] : scored.filter(x => x.s >= top - .001).map(x => x.c);
     };
-    const all = expr => find(`${expr} game:paper`);
-    let list = best(await all(`"${title}"`));
+    const all = expr => find(`${expr} game:paper`, exactEdition() ? 6 : 1);
+    // Primero el nombre exacto, en el idioma de las últimas cartas y luego en el resto: son consultas muy cortas
+    let list = best(await all(`!"${title}" lang:${lastLang}`));
+    if (!list.length) list = best(await all(`!"${title}" -lang:${lastLang}`));
+    if (!list.length) list = best(await all(`"${title}"`));
     if (!list.length) {
       const near = await get('/cards/named?fuzzy=' + encodeURIComponent(title));
       if (near && similarity(title, near.name) >= .7) list = best(await all(`!"${near.name}"`));
@@ -489,6 +514,10 @@
 
   // Ordena por parecido con la foto: distingue ilustración, marco y borde de cada edición
   async function byLooks(list, shot, quad, year) {
+    const released = c => +(c.released_at || '').slice(0, 4);
+    const dated = list.filter(c => year && released(c) === year);
+    if (dated.length === 1) return [dated[0], ...list.filter(c => c !== dated[0])];
+    list = [...list].sort((a, b) => Math.abs(released(a) - year) - Math.abs(released(b) - year));
     const W = 32, H = 44, norm = v => {
       const m = v.reduce((a, b) => a + b, 0) / v.length, d = v.map(x => x - m), n = Math.hypot(...d) || 1;
       return d.map(x => x / n);
@@ -500,36 +529,38 @@
       const d = g.getImageData(0, 0, W, H).data;
       return norm(Array.from({ length: W * H }, (_, i) => d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2]));
     };
-    const map = unitTo(quad), mine = [];
+    const map = unitTo(quad), mine = [], { data } = shot.getContext('2d').getImageData(0, 0, shot.width, shot.height);
     for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
-      let sum = 0; // media de 9 puntos por celda
-      for (const a of [.2, .5, .8]) for (const b of [.2, .5, .8]) {
+      let sum = 0; // media de 4 puntos por celda
+      for (const a of [.25, .75]) for (const b of [.25, .75]) {
         const [x, y] = map((i + a) / W, (j + b) / H);
         const k = (Math.min(shot.height - 1, Math.max(0, Math.round(y))) * shot.width + Math.min(shot.width - 1, Math.max(0, Math.round(x)))) * 4;
-        sum += shot.data[k] + shot.data[k + 1] + shot.data[k + 2];
+        sum += data[k] + data[k + 1] + data[k + 2];
       }
       mine.push(sum);
     }
     const me = norm(mine), looks = new Map();
-    await Promise.race([wait(3000), Promise.all(list.slice(0, 60).map(async c => {
+    await Promise.race([wait(1500), Promise.all(list.slice(0, 24).map(async c => {
       try {
         const img = new Image(); img.crossOrigin = 'anonymous'; img.src = picture(c); await img.decode();
         const p = pixels(img); looks.set(c, p.reduce((n, v, i) => n + v * me[i], 0));
       } catch { /* sin imagen: queda al final */ }
     }))]);
     // El año del copyright al pie coincide con el de la edición, o casi
-    const near = c => { const d = year ? Math.abs(+(c.released_at || '').slice(0, 4) - year) : 9; return d === 0 ? .5 : d === 1 ? .25 : 0; };
+    const near = c => { const d = year ? Math.abs(released(c) - year) : 9; return d === 0 ? .5 : d === 1 ? .25 : 0; };
     const score = c => (looks.get(c) ?? 0) + near(c) + (c.set === lastSet ? .03 : 0);
     return [...list].sort((a, b) => score(b) - score(a));
   }
 
   let attempt = 0, mismatch = null, force = false, upside = false;
   let votes = new Map(); // nombres dudosos ya leídos en esta carta
-  const restart = () => { attempt = 0; mismatch = null; votes = new Map(); };
+  let seenTitle = null;
+  const restart = () => { seenTitle = null; attempt = 0; mismatch = null; votes = new Map(); };
   let added = null; // imagen de la última carta resuelta; hasta que cambie no se cuenta otra
 
-  function done(card, before, quad) {
-    add(card); beep(880); outline(quad, true);
+  function done(card, before, quad, guessed) {
+    lastLang = card.lang;
+    add(card, guessed); beep(880); outline(quad, true);
     added = before; restart();
     status('✓ Añadida. Pon la siguiente carta.');
   }
@@ -540,6 +571,13 @@
   }
 
   const tidy = text => text.replace(/[^\p{L}\p{N}',\- ]+/gu, ' ').trim().replace(/^(\S\s+)+/, '').replace(/(\s+\S{1,2})+$/, '').trim();
+
+  // La edición no importa: con el nombre basta. Se anota una normal, mejor si ya está en la colección.
+  function pick(list) {
+    const normal = c => ['core', 'expansion', 'commander', 'masters', 'draft_innovation'].includes(c.set_type);
+    return list.find(c => cards.some(x => x.id === c.id)) || list.find(normal) || list[0];
+  }
+  const isClear = t => t.sure >= 70 && normalize(tidy(t.text)).length >= 7;
 
   // Identifica por el nombre y, si puede, la edición por el pie de la carta. Devuelve si quedó resuelta.
   async function byTitle({ text: raw, sure }, shot, quad, before) {
@@ -554,18 +592,24 @@
     const score = nameScore(title, list[0]), clear = size >= 7 ? score >= .85 : size >= 5 && score > .98 && sure >= 85;
     if (count < 2 && !clear) return false;
     force = false;
+    if (!exactEdition()) {
+      done(pick(list), before, quad, list.length > 1); return true;
+    }
     if (list.length === 1) { done(list[0], before, quad); return true; }
     // Desde 1998 muchas cartas llevan «número/total» al pie: basta para saber la edición
-    let text = '', exact = [];
+    let text = '', exact = [], year = 0;
     for (const modes of [['dark', 'gray'], ['bw', 'light']]) {
       text += (await Promise.all(modes.map(m => read(shot, quad, 'footer', m)))).join('\n') + '\n';
       const hit = parseCollector(text, await loadSets());
       exact = list.filter(c => hit ? c.set === hit.set && c.lang === hit.lang :
         new RegExp(`(^|\\D)0*${c.collector_number.replace(/\W/g, '')}\\s*[/71]\\s*\\d{3}(\\D|$)`, 'm').test(text));
       if (exact.length === 1) { done(exact[0], before, quad); return true; }
+      year = Math.max(0, ...[...text.matchAll(/(?:19|20)\d\d/g)].map(m => +m[0]).filter(y => y >= 1993 && y <= new Date().getFullYear()));
+      // Con el año basta para elegir entre las candidatas
+      if (list.some(c => +(c.released_at || '').slice(0, 4) === year)) break;
     }
-    const year = Math.max(0, ...[...text.matchAll(/(?:19|20)\d\d/g)].map(m => +m[0]).filter(y => y >= 1993 && y <= new Date().getFullYear()));
-    ask(await byLooks(exact.length ? exact : list, shot, quad, year), before, `«${printed(list[0])[1]}»: toca tu edición.`);
+    const sorted = await byLooks(exact.length ? exact : list, shot, quad, year);
+    ask(sorted, before, `«${printed(list[0])[1]}»: toca tu edición.`);
     return true;
   }
 
@@ -579,24 +623,60 @@
     return { quad: upside ? turn(quad) : quad, mode, turned: [2, 6, 9].includes(attempt % steps.length) };
   }
 
+  let previous = null, moving = 0;
   async function scanOnce() {
-    const before = snapshot();
+    const before = snapshot(), still = previous && difference(previous, before) < 5;
+    previous = before;
     if (added) { if (difference(added, before) > 18) { added = null; outline(null); } else if (!force) return; }
-    const { shot, quads, guide, inner } = await capture(), { quad, mode, turned } = plan(quads, guide, inner);
+    // Leer una carta en movimiento es perder el intento: se espera a que pare (con el pulso normal, 1 s como mucho)
+    if (!still && ++moving < 14) return;
+    moving = 0;
+    const { shot, quads, guide, inner } = await capture(attempt > 1);
+    if (!quads.length && !force && attempt < 3) { attempt += .5; outline(null); return status('Pon una carta dentro del marco.'); }
+    attempt = Math.floor(attempt);
+    const { quad, mode, turned } = plan(quads, guide, inner);
     outline(inner ? outset(quads[0], 3) : quads[0]);
     const sets = await loadSets();
-    const [code, title] = await Promise.all([read(shot, quad, 'code', mode), recognize(shot, quad, ...TITLES[(attempt >> (turned ? 2 : 0)) % TITLES.length])]);
+    const reading = recognize(shot, quad, ...TITLES[(attempt >> (turned ? 2 : 0)) % TITLES.length]);
+    // Al principio el código se lee a la vez con dos contrastes, y se consulta en cuanto uno lo descifra
+    const modes = attempt ? [mode] : [mode, 'gray'];
+    const lookup = modes.map(async m => {
+      const hit = parseCollector(await read(shot, quad, 'code', m), sets);
+      return hit && byCode(hit.set, hit.number, hit.lang);
+    });
+    // El nombre y el código compiten: vale el primero que identifique la carta
+    const byCodeWay = new Promise((res, rej) => {
+      let left = lookup.length;
+      for (const p of lookup) p.then(c => { if (c || !--left) res(c); }, rej);
+    });
+    const byNameWay = reading.then(async t => {
+      if (!isClear(t)) return null;
+      const name = tidy(t.text), list = await printsOf(name);
+      return list.length && nameScore(name, list[0]) >= .85 ? list : null;
+    });
+    if (!exactEdition()) {
+      const list = await Promise.race([byNameWay.then(l => l || byCodeWay.then(() => null)), byCodeWay.then(c => c ? null : byNameWay)]);
+      if (list) {
+        byCodeWay.catch(() => {});
+        if (turned) upside = !upside;
+        return done(pick(list), before, quad, list.length > 1);
+      }
+    } else byNameWay.catch(() => {});
+    const card = await byCodeWay;
+    const title = await reading;
     const solved = card => { if (turned) upside = !upside; done(card, before, quad); };
-    const hit = parseCollector(code, sets), card = hit && await byCode(hit.set, hit.number, hit.lang);
     if (card) {
-      if (unreadable(card) || nameScore(tidy(title.text), card) >= .5) return solved(card);
-      for (const m of ['gray', 'bw', 'light']) if (nameScore(await read(shot, quad, m === 'light' ? 'titleOld' : 'title', m), card) >= .4) return solved(card);
+      // En japonés, chino… no se puede comprobar el nombre: se pide leer dos veces el mismo código
+      votes.set(card.id, (votes.get(card.id) || 0) + 1);
+      if (unreadable(card) ? votes.get(card.id) > 1 && title.sure < 70 : nameScore(tidy(title.text), card) >= .5) return solved(card);
+      if (!unreadable(card)) for (const m of ['gray', 'bw', 'light']) if (nameScore(await read(shot, quad, m === 'light' ? 'titleOld' : 'title', m), card) >= .4) return solved(card);
       mismatch = card;
     }
     attempt++;
+    const lastTitle = seenTitle; seenTitle = title;
     if ((attempt > 1 && quads.length) || force) {
-      const more = await recognize(shot, quad, ...TITLES[(attempt + 1) % TITLES.length]);
-      for (const t of [title, more].sort((a, b) => b.sure - a.sure)) {
+      for (let i = 0; i < 2; i++) {
+        const t = i ? await recognize(shot, quad, ...TITLES[(attempt + 1) % TITLES.length]) : lastTitle?.sure > title.sure ? lastTitle : title;
         if (await byTitle(t, shot, quad, before)) { if (turned) upside = !upside; return; }
       }
     }
@@ -613,7 +693,7 @@
       try { await scanOnce(); } catch (e) { status('Error: ' + e.message); await wait(1000); }
       busy = false;
     }
-    setTimeout(tick, 120);
+    setTimeout(tick, 60);
   }
 
   // Ajustes de la cámara. Se envían todos juntos porque cada envío sustituye al anterior.
@@ -690,6 +770,8 @@
   };
 
   let lock = null;
+  $('#edition').checked = localStorage.getItem('mtg-edicion') === 'si';
+  $('#edition').onchange = () => localStorage.setItem('mtg-edicion', $('#edition').checked ? 'si' : 'no');
   const keepAwake = async () => { try { lock = await navigator.wakeLock?.request('screen'); } catch { /* no disponible */ } };
   document.addEventListener('visibilitychange', () => { if (scanning && !document.hidden) keepAwake(); });
 
@@ -770,6 +852,7 @@
       if (c.name !== c.english) name.append(el('br'), el('small', c.english));
       const where = el('td'); where.append(button(deckNames(c).join(', ') || 'Asignar', () => assign(c)));
       const edition = el('td', c.set); edition.title = c.setName;
+      if (c.guess) { edition.prepend('≈ '); edition.title += ' (aproximada)'; }
       tr.append(qty, name, where, edition, ...[c.number, c.lang, c.color, c.type, c.cmc].map(v => el('td', v)));
       return tr;
     }));
@@ -846,6 +929,8 @@
 
   navigator.serviceWorker?.register('sw.js').catch(() => {});
   navigator.storage?.persist?.();
+  // Prepara el lector al abrir, para que la cámara arranque antes
+  getWorkers().catch(() => {});
   save();
   $('#target').value = localStorage.getItem(TARGET) || LOOSE;
   if ($('#target').selectedIndex < 0) $('#target').value = LOOSE;

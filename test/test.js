@@ -9,6 +9,7 @@ assert.deepStrictEqual(P.parseCollector('123/274 R\nM21 • ES Artista', sets), 
 assert.deepStrictEqual(P.parseCollector('R 0045\nMKM * EN Artista', sets), { set: 'mkm', number: '45', lang: 'en' });
 assert.deepStrictEqual(P.parseCollector('007/281 C\nDMU . SP', sets), { set: 'dmu', number: '7', lang: 'es' });
 assert.deepStrictEqual(P.parseCollector('T 0003\nM21 • EN', new Set(['m21', 'tm21'])), { set: 'tm21', number: '3', lang: 'en' });
+assert.strictEqual(P.parseCollector('0r0/302 C\nMKM • FR', sets), null, 'el total de la edición no es el número');
 assert.strictEqual(P.parseCollector('ruido sin código', sets), null);
 assert.strictEqual(P.csvCell('=1+1'), "'=1+1");
 assert.strictEqual(P.csvCell('a;b'), '"a;b"');
@@ -87,6 +88,7 @@ const server = http.createServer((req, res) => {
   assert.deepStrictEqual((await sent()).at(-1), { id: 'm', focusMode: 'continuous', zoom: 1.5, torch: true });
   await page.screenshot({ path: process.env.SHOT || '/dev/null', type: 'png' });
   // Carta antigua sin código: se identifica por el nombre y se elige la edición
+  await page.check('#edition');
   await page.evaluate(() => { window.testCard = 'old'; });
   await page.waitForSelector('#results li', { timeout: 60000 });
   await page.waitForTimeout(1000);
@@ -95,11 +97,19 @@ const server = http.createServer((req, res) => {
   await page.waitForTimeout(1500);
   assert.strictEqual(await page.textContent('#total'), '2');
   assert.strictEqual(await page.locator('#results li').count(), 0, 'no debe volver a preguntar por la misma carta');
+  // Modo rápido: basta el nombre, sin preguntar la edición; suma a la que ya se tiene
+  await page.uncheck('#edition');
+  for (const [name, total] of [['new', '3'], ['old', '4']]) {
+    await page.evaluate(n => { window.testCard = n; }, name);
+    await page.waitForFunction(n => document.querySelector('#total').textContent === n, total, { timeout: 60000 });
+  }
+  assert.strictEqual(await page.locator('#results li').count(), 0);
+  assert.deepStrictEqual(await page.evaluate(() => JSON.parse(localStorage['mtg-coleccion-v1']).map(c => [c.set, c.qty])), [['M21', 2], ['6ED', 2]]);
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.context().setOffline(true);
   await page.reload();
   await page.context().setOffline(false);
-  assert.strictEqual(await page.textContent('#total'), '2', 'sin conexión debe abrir con la colección');
+  assert.strictEqual(await page.textContent('#total'), '4', 'sin conexión debe abrir con la colección');
   await page.click('[data-tab=list]');
   const row = await page.textContent('tbody tr:has-text("M21")');
   for (const t of ['Dragón de prueba', 'M21', '123', 'Rojo', 'Criatura']) assert(row.includes(t), t);

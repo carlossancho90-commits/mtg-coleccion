@@ -43,9 +43,11 @@
     }
     if (!set) return null;
     const around = lines.slice(0, setLine + 1).join('\n');
+    const rest = /\//.test(around) ? '' : around;
     const m = around.match(/([0-9OIL]{1,4})\s*\/\s*[0-9OIL]{2,4}/) ||
-      around.match(/\b[CURMLTSP]\s+([0-9O]{3,4})\b/) ||
-      around.match(/\b([0-9]{3,4})\b/);
+      // Lo que va tras «/» es el total de la edición, nunca el número de la carta
+      rest.match(/\b[CURMLTSP]\s+([0-9O]{3,4})\b/) ||
+      rest.match(/\b([0-9]{3,4})\b/);
     const number = m && toNumber(m[1]);
     // Las fichas llevan la letra T y el código de la edición principal
     if (/(^|\s)T\s+\d{3,4}\b|\d\s*\/\s*\d+\s+T\b/.test(around) && sets.has('t' + set)) set = 't' + set;

@@ -17,22 +17,21 @@
       }
       for (let k = 1; k < g.length - 1; k++) if (g[k] > 14 && g[k] >= g[k - 1] && g[k] > g[k + 1]) pts.push({ i, q, p: from + k, w: Math.min(g[k], 60) / 60 });
     }
-    // Votación: desplazamiento e inclinación
-    const mid = (q0 + q1) / 2, lines = [];
+    // Votación: desplazamiento e inclinación. Los puntos van ordenados por i, así que basta recordar el último voto.
+    const mid = (q0 + q1) / 2, lines = [], M = 80, size = to + 2 * M;
+    const count = new Uint8Array(size), score = new Float32Array(size), last = new Int8Array(size), top = new Float32Array(size);
     for (let s = -14; s <= 14; s++) {
-      const slope = s / 100, votes = new Map();
+      const slope = s / 100;
+      count.fill(0); score.fill(0); last.fill(-1);
       for (const pt of pts) {
-        const c = Math.round(pt.p - slope * (pt.q - mid));
-        for (const k of [c - 1, c, c + 1]) {
-          let v = votes.get(k); if (!v) votes.set(k, v = new Map());
-          v.set(pt.i, Math.max(v.get(pt.i) || 0, pt.w * (k === c ? 1 : .8)));
+        const c = Math.round(pt.p - slope * (pt.q - mid)) + M;
+        for (let k = Math.max(0, c - 1); k <= c + 1 && k < size; k++) {
+          const w = pt.w * (k === c ? 1 : .8);
+          if (last[k] !== pt.i) { last[k] = pt.i; count[k]++; score[k] += .5 + .5 * w; top[k] = w; }
+          else if (w > top[k]) { score[k] += .5 * (w - top[k]); top[k] = w; }
         }
       }
-      for (const [c, v] of votes) {
-        if (v.size < N * .55) continue;
-        let score = 0; for (const w of v.values()) score += .5 + .5 * w;
-        lines.push({ c, slope, mid, score: score / N });
-      }
+      for (let k = 0; k < size; k++) if (count[k] >= N * .55) lines.push({ c: k - M, slope, mid, score: score[k] / N });
     }
     lines.sort((a, b) => b.score - a.score);
     const keep = [];
@@ -63,10 +62,10 @@
     return { data: out, width: W, height: H };
   }
 
-  // img: {data, width, height} reducida; frame: {x, y, w, h} guía en esos píxeles.
+  // img: {data, width, height} reducida y pasada por clean(); frame: {x, y, w, h} guía en esos píxeles.
   // Devuelve hasta `max` cuadriláteros [↖, ↗, ↘, ↙], de más a menos probable.
   function findCard(img, frame, max = 3) {
-    const { data, width: W, height: H } = clean(img);
+    const { data, width: W, height: H } = img;
     const px = (x, y, ch) => data[(Math.min(H - 1, Math.max(0, y)) * W + Math.min(W - 1, Math.max(0, x))) * 4 + ch];
     const { x, y, w, h } = frame, inX = w * .3, inY = h * .27;
     const qx = [x + w * .15, x + w * .85], qy = [y + h * .12, y + h * .88];
@@ -151,6 +150,12 @@
     let dark = 0, lo = 0, hi = 255, acc = 0; for (let t = 0; t <= th; t++) dark += hist[t];
     while (lo < 254 && (acc += hist[lo]) < total * .01) lo++;
     acc = 0; while (hi > lo + 1 && (acc += hist[hi]) < total * .01) hi--;
+    if (mode === 'bw') {
+      // Muchísimos cambios de blanco a negro: es la textura del fondo, no letras; leerla solo haría perder tiempo
+      let flips = 0;
+      for (let i = 1; i < total; i++) if (i % width && (g[i] > th) !== (g[i - 1] > th)) flips++;
+      if (flips / total > .13) return null;
+    }
     const invert = dark > total / 2, out = new Uint8ClampedArray(total * 4);
     for (let i = 0; i < total; i++) {
       let v = mode === 'bw' ? (g[i] > th ? 255 : 0) : Math.min(255, Math.max(0, (g[i] - lo) * 255 / (hi - lo)));
@@ -168,7 +173,7 @@
 
   // ¿Es el marco interior? Entonces hay negro justo por fuera y color justo por dentro
   function isInner(img, quad) {
-    const { data, width: W, height: H } = clean(img), map = unitTo(quad);
+    const { data, width: W, height: H } = img, map = unitTo(quad);
     const light = (u, v) => {
       const [x, y] = map(u, v).map(Math.round), k = (Math.min(H - 1, Math.max(0, y)) * W + Math.min(W - 1, Math.max(0, x))) * 4;
       return Math.max(data[k], data[k + 1], data[k + 2]);
@@ -182,6 +187,6 @@
     return sides >= 3;
   }
 
-  const api = { findCard, zone, unitTo, outset, isInner };
+  const api = { clean, findCard, zone, unitTo, outset, isInner };
   if (typeof module !== 'undefined') module.exports = api; else root.Detect = api;
 })(this);
