@@ -624,19 +624,20 @@
     showResults(list, true); status(text);
   }
 
-  const tidy = text => text.replace(/[^\p{L}\p{N}',\- ]+/gu, ' ').trim().replace(/^(\S\s+)+/, '').replace(/(\s+\S{1,2})+$/, '').trim();
+  const tidy = text => trimEnd(text.replace(/[^\p{L}\p{N}',\- ]+/gu, ' ').trim().replace(/^(\S\s+)+/, '')); // quita restos cortos del final, pero no un «de» o un «la»: indican que falta parte del nombre
+  const trimEnd = text => { let t = text.trim(); while (/\s\S{1,2}$/.test(t) && !Names.isCut(t)) t = t.replace(/\s+\S{1,2}$/, ''); return t; };
 
   // La edición no importa: con el nombre basta. Se anota una normal, mejor si ya está en la colección.
   function pick(list) {
     const normal = c => ['core', 'expansion', 'commander', 'masters', 'draft_innovation'].includes(c.set_type);
     return list.find(c => cards.some(x => x.id === c.id)) || list.find(normal) || list[0];
   }
-  const isClear = t => t.sure >= 70 && normalize(tidy(t.text)).length >= 7;
+  const isClear = t => !Names.isCut(tidy(t.text)) && t.sure >= 70 && normalize(tidy(t.text)).length >= 7;
 
   // Identifica por el nombre y, si puede, la edición por el pie de la carta. Devuelve si quedó resuelta.
   async function byTitle({ text: raw, sure }, shot, quad, before) {
     const title = tidy(raw), size = normalize(title).replace(/ /g, '').length;
-    if (size < 4 || sure < 45) return false;
+    if (size < 4 || sure < 45 || Names.isCut(title)) return false;
     status('Leyendo: ' + title);
     const list = await printsOf(title);
     if (!list.length) return false;
@@ -683,7 +684,13 @@
     // Se lee con claridad y no está en la lista: será de otro idioma, y se consulta sin insistir
     if (t.sure >= 70 && normalize(tidy(t.text)).length >= 8 && (!m || m.score < .85)) foreign = true;
     if (!m) return null;
-    const { card, score, margin, size } = m;
+    const { card, score, margin, size, longer } = m;
+    // Podría ser un nombre más largo leído a medias: hacen falta dos lecturas iguales
+    if (longer) {
+      if (score < .8) return null;
+      const n = (votes.get(card.name) || 0) + 1; votes.set(card.name, n);
+      return n > 1 ? card : null;
+    }
     if (score === 1 && (size >= 7 || (size >= 4 && t.sure >= 80))) return card;
     if (margin >= .1 && score >= (size >= 12 ? .82 : size >= 7 ? .85 : 2)) return card;
     // Dudosa: tiene que salir la misma en otra lectura

@@ -1,6 +1,9 @@
 // Reconoce el nombre de una carta aunque el OCR falle en alguna letra, con la lista de vendor/cards.json. Sin red ni DOM.
 (function (root) {
   const letters = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/ +/g, ' ').trim();
+  // «Cuidadora de…»: si la lectura acaba en una de estas, el nombre está cortado
+  const LINKS = new Set(['de', 'del', 'la', 'el', 'lo', 'los', 'las', 'al', 'a', 'y', 'e', 'en', 'con', 'sin', 'por', 'of', 'the', 'to', 'and', 'in', 'from', 'for', 'with']);
+  const isCut = text => LINKS.has(letters(text).split(' ').pop());
   const pause = () => new Promise(r => setTimeout(r));
 
   // Letras distintas entre dos textos; deja de contar al pasar de `max`
@@ -20,11 +23,16 @@
   }
 
   async function build(data) {
-    const keys = [], refs = [], index = new Map(), exact = new Map();
+    const keys = [], refs = [], index = new Map(), exact = new Map(), starts = new Map(); // comienzos de nombres más largos → cartas
     const put = (name, ref) => {
       const key = letters(name).replace(/ /g, '');
       if (key.length < 2) return;
-      const at = keys.length;
+      const at = keys.length, words = letters(name).split(' ');
+      for (let i = 1; i < words.length; i++) {
+        const head = words.slice(0, i).join('');
+        if (!starts.has(head)) starts.set(head, new Set());
+        starts.get(head).add(ref);
+      }
       keys.push(key); refs.push(ref);
       if (exact.has(key)) exact.get(key).push(at); else exact.set(key, [at]);
       for (let i = 0; i < key.length - 1; i++) {
@@ -57,6 +65,11 @@
     // Mejor carta para un texto leído: { card, score (0-1), margin (ventaja sobre la segunda), size }
     function match(text, lang) {
       const words = letters(text).split(' ').filter(Boolean), found = new Map();
+      if (isCut(text)) {
+        // Nombre cortado: solo sirve si no hay más que una carta que empiece así
+        const refsOf = [...(starts.get(words.join('')) || [])], ids = new Set(refsOf.map(r => r % 2 ? data.es[r >> 1][1] : r >> 1));
+        return ids.size === 1 ? { card: toCard(refsOf.find(r => (r % 2 ? 'es' : 'en') === lang) ?? refsOf[0]), score: .8, margin: 1, size: words.join('').length, longer: true } : null;
+      }
       // El OCR suele añadir trozos a los lados (símbolos de maná, bordes): se prueba también sin ellos
       const tries = [[words, 1]];
       const junk = i => words.at(i)?.length <= 3, more = words.length > 1;
@@ -85,12 +98,14 @@
       }
       const best = [...found.values()].sort((a, b) => b.score - a.score);
       if (!best.length || best[0].score < .55) return null;
-      return { card: toCard(refs[best[0].at]), score: best[0].score, margin: best[0].score - (best[1]?.score || 0), size: best[0].size };
+      // `longer`: hay cartas cuyo nombre empieza igual y sigue («Cuidadora» / «Cuidadora de Saruli»)
+      const longer = [...(starts.get(keys[best[0].at]) || [])].some(r => (r % 2 ? data.es[r >> 1][1] : r >> 1) !== cardOf(best[0].at));
+      return { longer, card: toCard(refs[best[0].at]), score: best[0].score, margin: best[0].score - (best[1]?.score || 0), size: best[0].size };
     }
     const typeByName = new Map(data.en.map(c => [c[0], data.types[c[1]]]));
     return { match, size: keys.length, type: name => typeByName.get(name) || '' };
   }
 
-  const api = { build, letters };
+  const api = { build, letters, isCut };
   if (typeof module !== 'undefined') module.exports = api; else root.Names = api;
 })(this);

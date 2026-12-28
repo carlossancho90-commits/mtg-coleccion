@@ -8,5 +8,9 @@ const assert = require('assert'), Names = require('../names.js'), data = require
   }
   // Ruido y nombres de otros idiomas: nunca con nota suficiente para darlos por buenos
   for (const text of ['Ve', 'ST Se TUNES VE NW', 'Spécialiste en collets lunaire', 'Sorvegliante degli Eterni', 'Halic de fiseon']) assert(!(read(text)?.score >= .8), text);
+  // Un nombre cortado no puede pasar por otro más corto
+  assert.strictEqual(read('Cuidadora de Saruli').card.name, 'Saruli Caretaker');
+  assert.strictEqual(read('Cuidadora de'), null, 'hay varias que empiezan así');
+  assert.strictEqual(read('Cuidadora').longer, true); assert.strictEqual(read('Anillo solar').longer, false);
   console.log('OK nombres');
 })();
