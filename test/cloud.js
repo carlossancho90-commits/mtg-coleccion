@@ -10,18 +10,22 @@ const server = http.createServer((q, s) => {
 (async () => {
   await new Promise(r => server.listen(0, r));
   const browser = await chromium.launch(), errors = [];
-  let file = null, version = 0, open = false, puts = 0;
+  const crypto = require('crypto'), blob = t => crypto.createHash('sha1').update(`blob ${Buffer.byteLength(t)}\0${t}`).digest('hex'), stored = new Set();
+  let file = null, open = false, puts = 0, cut = false;
   const github = async route => {
     const q = route.request(), p = new URL(q.url()).pathname, cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
     const send = (status, json) => route.fulfill({ status, headers: cors, json });
     if (q.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
     if (q.headers().authorization !== 'Bearer buena') return send(401, {});
     if (p === '/repos/yo/mtg-datos') return send(200, { private: !open });
+    if (p.includes('/git/blobs/')) return stored.has(p.split('/').pop()) ? send(200, {}) : send(404, {});
     if (p.endsWith('/contents/')) return file ? send(200, [{ name: 'coleccion.json', sha: file.sha }]) : send(404, {});
     if (q.method() === 'PUT') {
       const b = q.postDataJSON(); puts++;
       if (file && b.sha !== file.sha) return send(409, {});
-      file = { sha: 's' + ++version, text: Buffer.from(b.content, 'base64').toString('utf8') };
+      const text = Buffer.from(b.content, 'base64').toString('utf8');
+      file = { sha: blob(text), text }; stored.add(file.sha);
+      if (cut) { cut = false; return route.abort(); } // llega a GitHub, pero la app no recibe la respuesta
       return send(200, { content: { sha: file.sha } });
     }
     return route.fulfill({ status: 200, headers: cors, body: file.text });
@@ -50,13 +54,21 @@ const server = http.createServer((q, s) => {
   const tablet = await device([]);
   await connect(tablet); await state(tablet, 'guardada'); assert.deepStrictEqual(await names(tablet), ['Dragón ñandú1']);
   await tablet.click('tbody td:first-child >> text="+"'); await tablet.click('#cloudNow'); await state(tablet, 'guardada');
-  await tablet.waitForFunction(() => JSON.parse(localStorage['mtg-nube']).sha === 's2');
-  await phone.click('#cloudNow'); await phone.waitForFunction(() => JSON.parse(localStorage['mtg-nube']).sha === 's2');
+  const synced = p => p.waitForFunction(s => { const c = JSON.parse(localStorage['mtg-nube']); return c.sha === s && !c.sending; }, file.sha, { timeout: 8000 });
+  await tablet.waitForTimeout(500); await synced(tablet);
+  await phone.click('#cloudNow'); await synced(phone);
   assert.deepStrictEqual(await names(phone), ['Dragón ñandú2']);
   const n = puts; await phone.click('#cloudNow'); await phone.waitForTimeout(500); assert.strictEqual(puts, n, 'sin cambios no guarda');
 
+  // El guardado llega pero la app no se entera, y luego otro cambia la nube: no es un conflicto, se descarga sin más
+  cut = true; await phone.click('tbody td:first-child >> text="+"'); await phone.click('#cloudNow'); await state(phone, 'sin conexión');
+  await tablet.click('#cloudNow'); await tablet.waitForTimeout(500); await synced(tablet);
+  await tablet.click('tbody td:first-child >> text="−"'); await tablet.click('#cloudNow'); await tablet.waitForTimeout(500); await synced(tablet);
+  await phone.click('#cloudNow'); await phone.waitForTimeout(500); await synced(phone);
+  assert.deepStrictEqual(await names(phone), ['Dragón ñandú2']); assert(await phone.locator('#cloudClash').isHidden(), 'aviso falso de conflicto');
+
   // Cambian los dos: pregunta y no pisa nada
-  await tablet.click('tbody td:first-child >> text="+"'); await tablet.click('#cloudNow'); await tablet.waitForFunction(() => JSON.parse(localStorage['mtg-nube']).sha === 's3');
+  await tablet.click('tbody td:first-child >> text="+"'); await tablet.click('#cloudNow'); await tablet.waitForTimeout(500); await synced(tablet);
   await phone.click('tbody td:first-child >> text="−"'); await phone.click('#cloudNow'); await state(phone, 'dos versiones');
   assert.deepStrictEqual(await names(phone), ['Dragón ñandú1']); assert(file.text.includes('"qty":3'));
   await phone.click('#useCloud'); await state(phone, 'guardada'); assert.deepStrictEqual(await names(phone), ['Dragón ñandú3']);

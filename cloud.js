@@ -7,6 +7,13 @@
   const hash = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return s.length + '-' + (h >>> 0); };
   const base64 = s => { const b = new TextEncoder().encode(s); let out = ''; for (let i = 0; i < b.length; i += 8192) out += String.fromCharCode(...b.subarray(i, i + 8192)); return btoa(out); };
 
+  // Identificador que GitHub dará al archivo, calculado antes de enviarlo
+  async function blobSha(text) {
+    const body = new TextEncoder().encode(text), head = new TextEncoder().encode(`blob ${body.length}\0`), all = new Uint8Array(head.length + body.length);
+    all.set(head); all.set(body, head.length);
+    return [...new Uint8Array(await crypto.subtle.digest('SHA-1', all))].map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+
   async function call(config, path, options = {}) {
     let r;
     try {
@@ -31,7 +38,7 @@
 
     // `choice`: con qué versión quedarse si han cambiado las dos ('cloud' o 'local')
     async function sync(choice) {
-      const config = read();
+      let config = read();
       if (!config || running) return;
       running = true; clearTimeout(timer);
       try {
@@ -40,6 +47,12 @@
         const list = await call(config, '/contents/');
         if (!list.ok && list.status !== 404) throw new Error('GitHub respondió ' + list.status);
         const files = list.ok ? await list.json() : [], remote = files.find(f => f.name === FILE)?.sha;
+        // Si la app se cerró mientras guardaba, no supo que GitHub sí lo había recibido: se comprueba antes de hablar de conflicto
+        if (config.sending) {
+          const { sha, hash: h } = config.sending, arrived = remote === sha || (await call(config, '/git/blobs/' + sha)).ok;
+          config = { repo: config.repo, key: config.key, sha: arrived ? sha : config.sha, hash: arrived ? h : config.hash };
+          write(config);
+        }
         const text = app.text(), dirty = hash(text) !== config.hash;
         clash = !!remote && remote !== config.sha && dirty && !app.empty() && !choice;
         if (clash) return show('⚠ hay dos versiones distintas, elige una');
@@ -52,6 +65,7 @@
           app.load(incoming);
           write({ ...config, sha: remote, hash: hash(app.text()) });
         } else if (dirty || !remote) {
+          write({ ...config, sending: { sha: await blobSha(text), hash: hash(text) } });
           const r = await call(config, '/contents/' + FILE, { method: 'PUT', body: JSON.stringify({ message: 'Colección actualizada', content: base64(text), ...(remote ? { sha: remote } : {}) }) });
           if (r.status === 409 || r.status === 422) { timer = setTimeout(sync, 3000); return show('otro dispositivo está guardando…'); }
           if (r.status === 404) throw new Error('no encuentro el repositorio o la clave no tiene permiso');
@@ -93,6 +107,8 @@
       clearTimeout(timer); clash = false; write(null); show();
     };
     document.addEventListener('visibilitychange', () => { if (read() && !clash) sync(); });
+    // Con la app abierta, mira cada minuto si hay algo nuevo en la nube
+    setInterval(() => { if (read() && !clash && !document.hidden) sync(); }, 60000);
     show(); sync();
     return { changed };
   }
