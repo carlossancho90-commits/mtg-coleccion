@@ -61,3 +61,6 @@ dialog .line input { width: 80px; }
 #cloud { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-top: 12px; }
 #cloud label { display: block; margin: 8px 0; }
 #cloud input { width: 100%; }
+#cloud label.check { display: flex; gap: 8px; align-items: flex-start; }
+#cloud .check input { width: auto; margin-top: 4px; }
+td .doubt { border-color: #b45309; color: #b45309; font-weight: 700; }

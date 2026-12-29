@@ -52,6 +52,13 @@ y compartirla entre el móvil y la tablet. Hace falta una clave *fine-grained* l
 La clave se queda en el dispositivo y no entra en las copias. Si dos dispositivos cambian a la vez, la app pregunta con cuál quedarse;
 la otra versión sigue en el historial del repositorio.
 
+## Diario del escáner
+
+Con la nube conectada, guarda en `diario/` de tu repositorio privado, por cada carta, cuánto tardó, los intentos y los textos leídos,
+además del modelo del móvil y los ajustes de la cámara. **No guarda fotos.** Se apaga en «Guardar en la nube», y al apagarlo se borra del dispositivo.
+
+Las lecturas poco claras y las cartas de otro color que la baraja avisan al momento y quedan en **Colección → ⚠ Por revisar**.
+
 ## Tus datos
 
 Si no conectas la nube, se guardan solo en el navegador del móvil. **Usa «Guardar copia» a menudo**: borrar los datos

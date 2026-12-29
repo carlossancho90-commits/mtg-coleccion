@@ -105,13 +105,14 @@
   // --- Barajas ---
   const LOOSE = '-'; // copias que no están en ninguna baraja
   const inDecks = c => Object.values(c.decks || {}).reduce((n, v) => n + v, 0);
-  const copies = (c, deck) => !deck ? c.qty : deck === LOOSE ? c.qty - inDecks(c) : c.decks?.[deck] || 0;
+  const REVIEW = '?'; // lecturas dudosas sin confirmar
+  const copies = (c, deck) => !deck ? c.qty : deck === REVIEW ? (c.doubt ? c.qty : 0) : deck === LOOSE ? c.qty - inDecks(c) : c.decks?.[deck] || 0;
   const deckTotal = deck => cards.reduce((n, c) => n + copies(c, deck), 0);
   const deckNames = c => decks.filter(d => copies(c, d.id)).map(d => d.name + (copies(c, d.id) > 1 ? ' ×' + copies(c, d.id) : ''));
   const target = () => decks.some(d => d.id === $('#target').value) ? $('#target').value : LOOSE;
 
   function put(c, deck, delta) {
-    if (deck === LOOSE || !deck) return;
+    if (deck === LOOSE || deck === REVIEW || !deck) return;
     const n = copies(c, deck) + delta;
     c.decks = { ...c.decks };
     if (n > 0) c.decks[deck] = n; else delete c.decks[deck];
@@ -137,7 +138,7 @@
       if (select.selectedIndex < 0) select.selectedIndex = 0;
     };
     fill($('#target'), [[LOOSE, 'Sin baraja']]);
-    fill($('#fDeck'), [['', 'Todas las barajas'], [LOOSE, 'Sin baraja']]);
+    fill($('#fDeck'), [['', 'Todas las barajas'], [LOOSE, 'Sin baraja'], ...(cards.some(c => c.doubt) || $('#fDeck').value === REVIEW ? [[REVIEW, '⚠ Por revisar']] : [])]);
     fill($('#moveTo'), [[LOOSE, 'Sin baraja']]);
   }
 
@@ -188,6 +189,7 @@
 
   function deckBar() {
     const d = decks.find(x => x.id === target()), n = d ? deckTotal(d.id) : 0, all = d ? n + basics(d) : 0;
+    if (d && scanning) learnIdentity(d);
     $('#deckState').textContent = warning || (!d ? '' : d.waiting ? '👑 Escanea primero el comandante' :
       d.commander ? `${all} de 100 cartas${all === 100 ? ' ✓ Completa' : all > 100 ? ': sobran ' + (all - 100) : ''}${basics(d) ? ` (${basics(d)} básicas)` : ''}` : plural(all));
     $('#deckState').classList.toggle('warn', !!warning);
@@ -195,14 +197,28 @@
     $('#endDeck').textContent = d?.waiting && !n ? 'Cancelar' : 'Terminar baraja y pasar a la siguiente';
   }
 
+  const FEMALE = { W: 'blanca', U: 'azul', B: 'negra', R: 'roja', G: 'verde' };
+
+  // Colores que admite la baraja: los del comandante, contando los de su texto. Se consultan una vez y se guardan.
+  async function learnIdentity(d) {
+    if (!d?.commander || d.identityOf === d.commander) return;
+    const wanted = d.commander, card = await get('/cards/' + encodeURIComponent(wanted.replace('*', ''))).catch(() => null);
+    if (!card?.color_identity || d.commander !== wanted) return;
+    d.identity = card.color_identity.join(''); d.identityOf = wanted; save();
+  }
+
   // Se acaba de añadir `entry` a la baraja `d`
   function placed(entry, card, d) {
     warning = '';
+    const outside = d.identity && (card.colors || []).filter(c => !d.identity.includes(c));
     if (d.waiting) {
       if (/Legendary/.test(card.type_line || '') || confirm(`«${entry.name}» no es legendaria. ¿Es el comandante de la baraja?`)) {
         d.commander = cardKey(entry); delete d.waiting;
         if (d.name === NEW) { d.name = entry.name; d.auto = true; }
       }
+    } else if (outside?.length) {
+      warning = `⚠ «${entry.name}» es ${outside.map(c => FEMALE[c]).join(' y ')} y no cabe en esta baraja. ¿Se ha leído bien? Si no, pulsa −1.`;
+      entry.doubt = true;
     } else if (d.commander && !/Basic/.test(card.type_line || '')) {
       const n = cards.filter(c => c.english === entry.english).reduce((sum, c) => sum + copies(c, d.id), 0);
       if (n > 1) warning = `⚠ «${entry.name}» ya estaba en esta baraja. Si se ha leído dos veces, pulsa −1.`;
@@ -335,7 +351,10 @@
     if (entry) { entry.qty++; if (!guessed) delete entry.guess; } else { cards.push(entry = rec); if (guessed) entry.guess = true; }
     put(entry, target(), 1);
     const deck = decks.find(d => d.id === target());
+    warning = '';
     if (deck) placed(entry, card, deck);
+    if (card.doubt) entry.doubt = true;
+    if (card.doubt && !warning) warning = `⚠ ¿Es «${entry.name}»? ${card.doubt[0].toUpperCase() + card.doubt.slice(1)}. Si no lo es, pulsa −1.`;
     save(); showLast(entry, picture(card), target());
     navigator.vibrate?.(80);
   }
@@ -352,7 +371,7 @@
     // Si se quita el comandante recién leído, se vuelve a pedir
     const d = decks.find(x => x.id === deck);
     if (d?.commander === cardKey(entry) && !copies(entry, deck)) {
-      delete d.commander;
+      delete d.commander; delete d.identity; delete d.identityOf;
       if (!deckTotal(deck)) { d.waiting = true; if (d.auto) d.name = NEW; }
     }
     save();
@@ -367,7 +386,7 @@
     info.append(el('small', `${entry.set} ${entry.number} · ${entry.lang} · tienes ${entry.qty}${deck !== LOOSE ? ' · ' + (decks.find(d => d.id === deck)?.name || '') : ''}`));
     const controls = el('div');
     controls.append(
-      button('−1', () => { change(entry, -1, deck); showLast(entry, src, deck); }),
+      button('−1', () => { Diary.undo(entry.english); change(entry, -1, deck); showLast(entry, src, deck); }),
       button('+1', () => { change(entry, 1, deck); showLast(entry, src, deck); }));
     box.append(img, info, controls);
   }
@@ -456,7 +475,8 @@
     slot.load++;
     const run = slot.turn.then(async () => {
       await slot.w.setParameters({ tessedit_pageseg_mode: name.startsWith('title') ? '7' : '6' });
-      const { data } = await slot.w.recognize(toCanvas(image));
+      const began = performance.now(), { data } = await slot.w.recognize(toCanvas(image));
+      Diary.read(name + '/' + mode, data.confidence, data.text, performance.now() - began);
       return { text: data.text.trim(), sure: data.confidence };
     });
     slot.turn = run.catch(() => {});
@@ -612,14 +632,17 @@
   const restart = () => { seenTitle = null; foreign = false; attempt = 0; mismatch = null; votes = new Map(); };
   let added = null; // imagen de la última carta resuelta; hasta que cambie no se cuenta otra
 
-  function done(card, before, quad, guessed) {
+  function done(card, before, quad, guessed, how = 'consulta') {
     lastLang = card.lang;
-    add(card, guessed); beep(880); outline(quad, true);
+    add(card, guessed);
+    Diary.end(how, card.name, { ...(card.doubt ? { duda: card.doubt } : {}), ...(warning ? { aviso: true } : {}) });
+    beep(880); if (warning) { setTimeout(beep, 170, 330); setTimeout(beep, 340, 330); } outline(quad, true);
     added = before; restart();
     status('✓ Añadida. Pon la siguiente carta.');
   }
 
   function ask(list, before, text) {
+    Diary.end('pregunta', list[0].name, { opciones: list.length });
     beep(440); added = before; restart();
     showResults(list, true); status(text);
   }
@@ -689,6 +712,7 @@
     if (longer) {
       if (score < .8) return null;
       const n = (votes.get(card.name) || 0) + 1; votes.set(card.name, n);
+      if (!/Basic/.test(card.type_line)) card.doubt = 'hay cartas con un nombre que empieza igual y es más largo';
       return n > 1 ? card : null;
     }
     if (score === 1 && (size >= 7 || (size >= 4 && t.sure >= 80))) return card;
@@ -696,6 +720,7 @@
     // Dudosa: tiene que salir la misma en otra lectura
     if (size < 4 || score < (size >= 10 ? .7 : .8) || (foreign && score < .8) || (margin < .05 && score < 1)) return null;
     const n = (votes.get(card.name) || 0) + 1; votes.set(card.name, n);
+    card.doubt = 'el nombre no se ha leído con claridad';
     return n > 1 ? card : null;
   }
 
@@ -715,18 +740,19 @@
   async function scanOnce() {
     const before = snapshot(), still = previous && difference(previous, before) < 5;
     previous = before;
-    if (added) { if (difference(added, before) > 18) { added = null; outline(null); } else if (!force) return; }
+    if (added) { const d = difference(added, before); if (d > 18) { added = null; outline(null); Diary.released(d); } else if (!force) return; }
     // Leer una carta en movimiento es perder el intento: se espera a que pare (con el pulso normal, 1 s como mucho)
-    if (!still && ++moving < 14) return;
+    if (!still && ++moving < 14) return Diary.moving();
     moving = 0;
-    const { shot, quads, guide, inner } = await capture(attempt > 1);
-    if (!quads.length && !force && attempt < 3) { attempt += .5; outline(null); return status('Pon una carta dentro del marco.'); }
+    const began = performance.now(), { shot, quads, guide, inner } = await capture(attempt > 1);
+    if (quads.length || attempt >= 1) Diary.shot(performance.now() - began, quads.length > 0);
+    if (!quads.length && !force && attempt < 3) { if (!attempt) Diary.lost(); attempt += .5; outline(null); return status('Pon una carta dentro del marco.'); }
     attempt = Math.floor(attempt);
     const { quad, mode, turned } = plan(quads, guide, inner);
     outline(inner ? outset(quads[0], 3) : quads[0]);
     if (names && !exactEdition()) {
       const card = await readName(shot, quad, turned ? attempt >> 2 : attempt);
-      if (card) { if (turned) upside = !upside; return done(card, before, quad, true); }
+      if (card) { if (turned) upside = !upside; return done(card, before, quad, true, 'nombre'); }
       // Otros idiomas y cartas más nuevas que la lista: se consultan, pero solo tras varios intentos
       if (attempt < 2 && !foreign) { attempt++; return status('Leyendo la carta…'); }
     }
@@ -758,7 +784,7 @@
     } else byNameWay.catch(() => {});
     const card = await byCodeWay;
     const title = await reading;
-    const solved = card => { if (turned) upside = !upside; done(card, before, quad); };
+    const solved = card => { if (turned) upside = !upside; done(card, before, quad, false, 'código'); };
     if (card) {
       // En japonés, chino… no se puede comprobar el nombre: se pide leer dos veces el mismo código
       votes.set(card.id, (votes.get(card.id) || 0) + 1);
@@ -849,6 +875,8 @@
     $('#torch').hidden = !can.torch;
     $('#lens').hidden = (await backCameras()).length < 2;
     await applyTune();
+    const at = track.getSettings?.() || {}, model = await navigator.userAgentData?.getHighEntropyValues?.(['model', 'platformVersion']).catch(() => null);
+    Diary.camera({ modelo: model?.model || navigator.userAgent, android: model?.platformVersion, nucleos: navigator.hardwareConcurrency, memoria: navigator.deviceMemory, camara: track.label, tamano: [at.width, at.height], zoom: [tune.zoom, can.zoom?.min, can.zoom?.max], enfoque: can.focusMode });
   }
 
   $('#zoom').oninput = () => { tune.zoom = +$('#zoom').value; localStorage.setItem(ZOOM, tune.zoom); applyTune(); };
@@ -884,7 +912,7 @@
       status('Preparando…');
       await openCamera(localStorage.getItem(CAMERA));
       await getWorkers();
-      scanning = true; added = null; restart();
+      scanning = true; added = null; restart(); deckBar();
       keepAwake();
       $('#start').textContent = 'Parar cámara'; $('#byName').disabled = false;
       status('Pon una carta dentro del marco.');
@@ -944,6 +972,12 @@
       qty.append(button('−', () => { change(c, -1, deck); render(); }), ` ${copies(c, deck)} `, button('+', () => { change(c, 1, deck); render(); }));
       const name = el('td', (info?.commander === cardKey(c) ? '👑 ' : '') + c.name + (c.foil ? ' ★' : ''));
       if (c.name !== c.english) name.append(el('br'), el('small', c.english));
+      if (c.doubt) {
+        const ask = button('¿Es esta?', () => {
+          if (confirm(`¿Tu carta es «${c.name}»${c.name !== c.english ? ` (${c.english})` : ''}?\n\nAceptar: es correcta.\nCancelar: la dejas pendiente; si no es, quítala con «−» y vuelve a escanearla.`)) { delete c.doubt; save(); render(); }
+        });
+        ask.className = 'doubt'; name.append(el('br'), ask);
+      }
       const where = el('td'); where.append(button(deckNames(c).join(', ') || 'Asignar', () => assign(c)));
       const edition = el('td', c.set); edition.title = c.setName;
       if (c.guess) { edition.prepend('≈ '); edition.title += ' (aproximada)'; }
@@ -953,7 +987,7 @@
   }
 
   $('#move').onclick = () => {
-    const from = $('#fDeck').value, to = $('#moveTo').value, rows = filtered(), name = $('#moveTo').selectedOptions[0].text;
+    const from = $('#fDeck').value === REVIEW ? '' : $('#fDeck').value, to = $('#moveTo').value, rows = filtered(), name = $('#moveTo').selectedOptions[0].text;
     if (from === to) return alert('Ya están ahí.');
     const n = rows.reduce((sum, c) => sum + copies(c, from) - (from ? 0 : copies(c, to)), 0);
     if (!n || !confirm(`¿Mover ${n} cartas a «${name}»?${from ? '' : ' Saldrán de la baraja en la que estén.'}`)) return;

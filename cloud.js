@@ -78,6 +78,29 @@
       finally { running = false; }
     }
 
+    // El diario va en su propio archivo, uno por dispositivo, y como mucho cada 5 minutos
+    let diaryTimer = 0, diarySent = 0, diaryBusy = false, diaryNew = false;
+    async function sendDiary() {
+      const config = read();
+      if (!config || !Diary.on || !Diary.size || !diaryNew || diaryBusy) return;
+      if (running) { diaryTimer = setTimeout(sendDiary, 5000); return; }
+      diaryBusy = true; diaryNew = false; diarySent = Date.now();
+      try {
+        let id = localStorage.getItem('mtg-dispositivo');
+        if (!id) localStorage.setItem('mtg-dispositivo', id = Math.random().toString(36).slice(2, 8));
+        const list = await call(config, '/contents/diario'), sha = list.ok ? (await list.json()).find(f => f.name === id + '.json')?.sha : undefined;
+        const r = await call(config, `/contents/diario/${id}.json`, { method: 'PUT', body: JSON.stringify({ message: 'Diario del escáner', content: base64(Diary.text()), ...(sha ? { sha } : {}) }) });
+        if (!r.ok) diaryNew = true;
+      } catch { diaryNew = true; }
+      diaryBusy = false;
+    }
+    Diary.listen(() => {
+      diaryNew = true; clearTimeout(diaryTimer);
+      diaryTimer = setTimeout(sendDiary, Math.max(20000, 300000 - (Date.now() - diarySent)));
+    });
+    $('#diaryOn').checked = Diary.on;
+    $('#diaryOn').onchange = () => { Diary.on = $('#diaryOn').checked; };
+
     // Tras un cambio se espera un poco, para juntar varias cartas en un solo guardado
     function changed() {
       if (!read() || clash) return;
@@ -99,14 +122,14 @@
         await sync();
       } catch (err) { show('⚠ ' + err.message); }
     };
-    $('#cloudNow').onclick = () => sync();
+    $('#cloudNow').onclick = () => sync().then(() => { diaryNew ||= Diary.size > 0; return sendDiary(); });
     $('#useCloud').onclick = () => sync('cloud');
     $('#useLocal').onclick = () => sync('local');
     $('#cloudOff').onclick = () => {
       if (!confirm('¿Desconectar? Tu colección sigue en este dispositivo y en GitHub, pero dejará de sincronizarse.')) return;
       clearTimeout(timer); clash = false; write(null); show();
     };
-    document.addEventListener('visibilitychange', () => { if (read() && !clash) sync(); });
+    document.addEventListener('visibilitychange', () => { if (read() && !clash) sync().then(sendDiary); });
     // Con la app abierta, mira cada minuto si hay algo nuevo en la nube
     setInterval(() => { if (read() && !clash && !document.hidden) sync(); }, 60000);
     show(); sync();
