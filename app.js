@@ -459,8 +459,8 @@
   const TITLES = [['titleNew', 'bw'], ['titleOld', 'light'], ['titleNew', 'gray'], ['titleOld', 'dark'], ['title', 'bw'], ['titleOld', 'gray']];
 
   // Solo se leen de la foto los píxeles de la zona
-  function cut(shot, quad, name, mode) {
-    const z = ZONES[name], map = unitTo(quad), p = [map(z.x, z.y), map(z.x + z.w, z.y), map(z.x, z.y + z.h), map(z.x + z.w, z.y + z.h)];
+  function cut(shot, quad, name, mode, lift = 0) {
+    const z = { ...ZONES[name], y: ZONES[name].y - lift }, map = unitTo(quad), p = [map(z.x, z.y), map(z.x + z.w, z.y), map(z.x, z.y + z.h), map(z.x + z.w, z.y + z.h)];
     const clamp = (v, max) => Math.min(max - 2, Math.max(0, Math.floor(v)));
     const x0 = clamp(Math.min(...p.map(a => a[0])) - 2, shot.width), y0 = clamp(Math.min(...p.map(a => a[1])) - 2, shot.height);
     const x1 = clamp(Math.max(...p.map(a => a[0])) + 3, shot.width) + 1, y1 = clamp(Math.max(...p.map(a => a[1])) + 3, shot.height) + 1;
@@ -468,15 +468,15 @@
     return zone(part, quad.map(([x, y]) => [x - x0, y - y0]), z, { code: 600, footer: 1200 }[name] || 640, mode);
   }
 
-  async function recognize(shot, quad, name, mode) {
-    const image = cut(shot, quad, name, mode);
+  async function recognize(shot, quad, name, mode, lift = 0) {
+    const image = cut(shot, quad, name, mode, lift);
     if (!image) return { text: '', sure: 0 };
     const list = await getWorkers(), slot = list.reduce((a, b) => b.load < a.load ? b : a);
     slot.load++;
     const run = slot.turn.then(async () => {
       await slot.w.setParameters({ tessedit_pageseg_mode: name.startsWith('title') ? '7' : '6' });
       const began = performance.now(), { data } = await slot.w.recognize(toCanvas(image));
-      Diary.read(name + '/' + mode, data.confidence, data.text, performance.now() - began);
+      Diary.read(name + (lift > 0 ? '↑' : lift ? '↓' : '') + '/' + mode, data.confidence, data.text, performance.now() - began);
       return { text: data.text.trim(), sure: data.confidence };
     });
     slot.turn = run.catch(() => {});
@@ -709,8 +709,10 @@
     if (!m) return null;
     const { card, score, margin, size, longer } = m;
     // Podría ser un nombre más largo leído a medias: hacen falta dos lecturas iguales
+    // («Swamp» y «Swamp Mosquito»: si se lee limpio y es una tierra básica, basta una vez)
     if (longer) {
       if (score < .8) return null;
+      if (score === 1 && t.sure >= 80 && /Basic/.test(card.type_line)) return card;
       const n = (votes.get(card.name) || 0) + 1; votes.set(card.name, n);
       if (!/Basic/.test(card.type_line)) card.doubt = 'hay cartas con un nombre que empieza igual y es más largo';
       return n > 1 ? card : null;
@@ -724,14 +726,20 @@
     return n > 1 ? card : null;
   }
 
-  // Lee el nombre de dos maneras a la vez y vale la primera que se reconozca
+  // Con funda o sobre una mesa oscura el borde de la carta sale unos milímetros corrido y el nombre se corta.
+  // Se busca también más arriba y más abajo, y la altura que funciona se prueba primero en la carta siguiente
+  const LIFTS = [0, .026, -.024];
+  let lift = 0;
+
+  // Lee el nombre de varias maneras a la vez y vale la primera que se reconozca
   function readName(shot, quad, round) {
-    const pair = [TITLES[(round * 2) % TITLES.length], TITLES[(round * 2 + 1) % TITLES.length]];
+    const pair = [TITLES[(round * 2) % TITLES.length], TITLES[(round * 2 + 1) % TITLES.length]].map(way => [...way, lift]);
+    if (round % 2) for (const l of LIFTS) if (l !== lift) pair.unshift(['titleNew', 'bw', l], ...(l > 0 ? [['titleOld', 'dark', l]] : []));
     return new Promise((res, rej) => {
       let left = pair.length;
       for (const way of pair) recognize(shot, quad, ...way).then(t => {
-        const card = decide(t);
-        if (card || !--left) res(card);
+        const card = left > 0 ? decide(t) : null;
+        if (card) { left = 0; lift = way[2]; res(card); } else if (!--left) res(null);
       }, rej);
     });
   }
